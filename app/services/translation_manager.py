@@ -99,6 +99,8 @@ class TranslationManager:
                 job.custom_instructions = settings_update.custom_instructions
             if settings_update.translator_provider:
                 job.translator_provider = settings_update.translator_provider
+            if settings_update.translator_model:
+                job.translator_model = settings_update.translator_model
 
                 
             # Cập nhật bảng từ vựng tùy chỉnh (nếu được truyền lên)
@@ -206,6 +208,7 @@ class TranslationManager:
                 tone_style = job.tone_style
                 custom_instructions = job.custom_instructions
                 translator_provider = job.translator_provider or "openrouter"
+                translator_model = getattr(job, 'translator_model', 'deepseek-v4-pro') or 'deepseek-v4-pro'
 
                 
                 # Đảm bảo có text tiếng Anh
@@ -241,7 +244,8 @@ class TranslationManager:
                         glossary_list=glossary_list,
                         tone_style=tone_style,
                         custom_instructions=custom_instructions,
-                        translator_provider=translator_provider
+                        translator_provider=translator_provider,
+                        translator_model=translator_model
                     )
                     translation_success = True
                 except Exception as e:

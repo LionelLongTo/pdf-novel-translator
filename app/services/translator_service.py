@@ -150,7 +150,39 @@ class TranslatorService:
                         
         raise RuntimeError("TẤT CẢ các API Key Gemini đều gặp lỗi và không thể hoàn thành yêu cầu.")
 
-    def scan_glossary_suggestions(self, text: str, provider: str = "openrouter") -> List[Dict[str, str]]:
+    def _call_alibaba_api(self, system_prompt: str, user_content: str, model: str = "deepseek-v4-pro", json_mode: bool = False) -> str:
+        """
+        Gọi trực tiếp Alibaba Model Studio sử dụng OpenAI-compatible SDK client.
+        """
+        api_key = settings.ALIBABA_API_KEY
+        base_url = settings.ALIBABA_BASE_URL
+        if not api_key:
+            raise ValueError("Không tìm thấy ALIBABA_API_KEY nào được cấu hình trong file .env.")
+
+        # Sử dụng API tương thích OpenAI
+        client = OpenAI(
+            api_key=api_key,
+            base_url=base_url
+        )
+
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_content})
+
+        response_format = None
+        if json_mode:
+            response_format = {"type": "json_object"}
+
+        response = client.chat.completions.create(
+            model=model or "deepseek-v4-pro",
+            messages=messages,
+            response_format=response_format,
+            temperature=0.2 if json_mode else 0.3
+        )
+        return response.choices[0].message.content
+
+    def scan_glossary_suggestions(self, text: str, provider: str = "openrouter", model: str = "deepseek-v4-pro") -> List[Dict[str, str]]:
         """
         Quét văn bản để tự động gợi ý nhân vật và thuật ngữ bản dịch.
         """
@@ -187,6 +219,25 @@ Introductory Text:
                     logger.warning(f"Lỗi khi quét/phân tích Glossary từ Google Gemini API ở lượt thử {attempt+1}: {e}")
                     if attempt == max_retries - 1:
                         logger.error(f"Đã thử quét {max_retries} lần từ Google Gemini API nhưng đều thất bại: {e}")
+                        raise e
+
+        if provider == "alibaba":
+            max_retries = 3
+            for attempt in range(max_retries):
+                try:
+                    logger.info(f"Đang quét Glossary từ Alibaba Cloud ({model}) (Lượt thử {attempt+1}/{max_retries})...")
+                    content = self._call_alibaba_api(
+                        system_prompt="",
+                        user_content=prompt,
+                        model=model,
+                        json_mode=True
+                    )
+                    parsed = self._clean_and_parse_json(content)
+                    return parsed.get("glossary", [])
+                except Exception as e:
+                    logger.warning(f"Lỗi khi quét/phân tích Glossary từ Alibaba Cloud API ở lượt thử {attempt+1}: {e}")
+                    if attempt == max_retries - 1:
+                        logger.error(f"Đã thử quét {max_retries} lần từ Alibaba Cloud API nhưng đều thất bại: {e}")
                         raise e
 
         if not self.api_key or self.api_key == "your_openrouter_api_key_here":
@@ -226,7 +277,8 @@ Introductory Text:
         glossary_list: List[Dict[str, Any]],
         tone_style: str,
         custom_instructions: str,
-        translator_provider: str = "openrouter"
+        translator_provider: str = "openrouter",
+        translator_model: str = "deepseek-v4-pro"
     ) -> Tuple[str, str]:
         """
         Dịch một chunk text bằng cách gọi API OpenRouter hoặc Google Gemini.
@@ -279,6 +331,13 @@ Output format: You MUST respond in plain text using the following exact structur
                 content = self._call_gemini_api(
                     system_prompt=system_prompt,
                     user_content=user_content,
+                    json_mode=False
+                )
+            elif translator_provider == "alibaba":
+                content = self._call_alibaba_api(
+                    system_prompt=system_prompt,
+                    user_content=user_content,
+                    model=translator_model,
                     json_mode=False
                 )
             else:

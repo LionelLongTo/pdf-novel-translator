@@ -16,6 +16,10 @@ class Settings:
     GEMINI_API_KEYS: str = os.getenv("GEMINI_API_KEYS", "")
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     
+    ALIBABA_API_KEY: str = os.getenv("ALIBABA_API_KEY", "")
+    # Mặc định sử dụng URL Singapore International hoặc URL được cấu hình từ .env
+    ALIBABA_BASE_URL: str = os.getenv("ALIBABA_BASE_URL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
+    
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./pdf_translator.db")
     
     UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))

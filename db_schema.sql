@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS translation_jobs (
     tone_style VARCHAR(100) DEFAULT 'literary',
     custom_instructions TEXT DEFAULT '',
     translator_provider VARCHAR(50) DEFAULT 'openrouter',
+    translator_model VARCHAR(100) DEFAULT 'deepseek-v4-pro',
     error_message TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP

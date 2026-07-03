@@ -124,6 +124,8 @@ def update_job_settings(
         job.custom_instructions = settings_update.custom_instructions
     if settings_update.translator_provider:
         job.translator_provider = settings_update.translator_provider
+    if settings_update.translator_model:
+        job.translator_model = settings_update.translator_model
         
     # Cập nhật bảng từ vựng tùy chỉnh (nếu được truyền lên)
     if settings_update.glossary is not None:

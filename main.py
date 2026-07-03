@@ -33,6 +33,12 @@ try:
                 conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN translator_provider VARCHAR(50) DEFAULT 'openrouter';"))
                 conn.commit()
             logger.info("Nâng cấp database thành công.")
+        if "translator_model" not in columns:
+            logger.info("Đang thực hiện nâng cấp database: thêm cột translator_model vào bảng translation_jobs...")
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN translator_model VARCHAR(100) DEFAULT 'deepseek-v4-pro';"))
+                conn.commit()
+            logger.info("Nâng cấp database thành công.")
     except Exception as e:
         logger.warning(f"Lỗi khi kiểm tra/nâng cấp schema database: {e}")
 
