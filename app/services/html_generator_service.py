@@ -1,3 +1,4 @@
+import html
 import re
 import logging
 import os
@@ -41,66 +42,133 @@ class HTMLGeneratorService:
             )
         return "\n".join(images_html)
 
+    # Dòng tiêu đề chương / phần
+    _HEADING_RE = re.compile(r'^(?:CHƯƠNG|Chương|CHAPTER|Chapter|PHẦN|Phần|PART|Part|HỒI|Hồi|PROLOGUE|Prologue|EPILOGUE|Epilogue|PHẦN KẾT|Phần kết|MỞ ĐẦU|Mở đầu)\b.{0,60}$')
+    # Ký tự kết thúc câu/đoạn (xét trên văn bản đã bỏ dấu * và _ của markdown)
+    _TERMINAL_RE = re.compile(r'[.!?…:”"’»)\]—–―-]$')
+    _PAGE_MARK_RE = re.compile(r'(?i)-+\s*(?:page|trang)\s*(\d+)\s*-+')
+
     @staticmethod
-    def _text_to_html_paragraphs(text: str, job_id: str = None) -> str:
+    def _inline_markup(text: str) -> str:
+        """Escape HTML rồi đổi **đậm** / *nghiêng* (markdown do AI sinh ra) thành thẻ HTML."""
+        text = html.escape(text, quote=False)
+        text = re.sub(r'\*\*(?=\S)(.+?)(?<=\S)\*\*', r'<b>\1</b>', text)
+        text = re.sub(r'(?<![*\w])\*(?=\S)(.+?)(?<=\S)\*(?![*\w])', r'<i>\1</i>', text)
+        return text
+
+    @classmethod
+    def _text_to_html_paragraphs(cls, text: str, job_id: str = None) -> str:
+        """
+        Dựng HTML từ bản dịch có marker '--- PAGE X ---'.
+        - Mỗi dòng là một đoạn văn (AI trả về mỗi đoạn một dòng).
+        - Câu bị cắt ngang ở ranh giới trang của PDF gốc (hoặc bị xuống dòng cứng) được nối lại thành một đoạn.
+        - Dòng 'CHƯƠNG ...' thành tiêu đề chương; dòng ngắn ngay sau (vd. '246') được gộp vào tiêu đề.
+        - Ảnh minh họa của trang được chèn sau đoạn văn cuối cùng của trang đó.
+        """
         if not text:
             return ""
-            
-        parts = re.split(r'(?i)(-+\s*(?:page|trang)\s*\d+\s*-+)', text)
-        html_output = []
-        page_opened = False
-        prev_page_num = None
-        
-        for part in parts:
-            part = part.strip()
-            if not part:
+
+        # 1. Tách thành chuỗi dòng kèm số trang
+        lines = []  # (page_num, line)
+        current_page = "1"
+        parts = cls._PAGE_MARK_RE.split(text)
+        for idx, part in enumerate(parts):
+            if idx % 2 == 1:
+                current_page = part
+                lines.append((current_page, None))  # đánh dấu bắt đầu trang
                 continue
-                
-            page_match = re.match(r'(?i)-+\s*(?:page|trang)\s*(\d+)\s*-+', part)
-            if page_match:
-                page_num = page_match.group(1)
-                if page_opened:
-                    # Chèn hình ảnh của trang trước đó trước khi đóng trang
-                    if prev_page_num and job_id:
-                        images_html = HTMLGeneratorService._get_page_images_html(job_id, prev_page_num)
-                        if images_html:
-                            html_output.append(images_html)
-                    html_output.append("</div><!-- end page -->")
-                html_output.append(f'<div class="page" id="page-{page_num}">')
-                html_output.append(f'<span class="page-marker">Trang {page_num}</span>')
-                page_opened = True
-                prev_page_num = page_num
+            for raw in part.split("\n"):
+                line = raw.strip()
+                if line:
+                    lines.append((current_page, line))
+
+        # 2. Gom dòng thành khối: ("h", text) | ("p", text) | ("img", page)
+        blocks = []
+        pending_images = []
+        prev_page = None
+
+        def last_text_block():
+            return blocks[-1] if blocks and blocks[-1][0] in ("p", "h") else None
+
+        def plain(t: str) -> str:
+            return t.rstrip(" *_")
+
+        def is_title_like(t: str) -> bool:
+            p = plain(t)
+            return len(p) < 40 and p.upper() == p
+
+        for page, line in lines:
+            if line is None:
+                if prev_page is not None and prev_page != page:
+                    pending_images.append(prev_page)
+                prev_page = page
+                continue
+            if prev_page is None:
+                prev_page = page
+
+            last = last_text_block()
+            is_heading = bool(cls._HEADING_RE.match(plain(line)))
+
+            # Dòng ngắn ngay sau tiêu đề chương (vd. số '246' trong Thinner) -> gộp vào tiêu đề
+            if last and last[0] == "h" and not is_heading and len(plain(line)) <= 30 \
+                    and plain(last[1]).endswith((":", "-", "—", "–")) \
+                    and not cls._TERMINAL_RE.search(plain(line).rstrip(".")) and blocks[-1] is last \
+                    and not last[2]:
+                blocks[-1] = ("h", f"{last[1]} {line}", True)
+                continue
+
+            # Câu chưa kết thúc ở dòng trước -> nối tiếp (kể cả khi vắt qua trang)
+            if last and last[0] == "p" and not is_heading and not is_title_like(last[1]):
+                prev_plain = plain(last[1])
+                first_char = plain(line).lstrip(' “"‘\'(*_')[:1]
+                if not cls._TERMINAL_RE.search(prev_plain) and (len(prev_plain) >= 40 or first_char.islower()):
+                    blocks[-1] = ("p", f"{last[1]} {line}", False)
+                    continue
+
+            # Bắt đầu khối mới: chèn ảnh của các trang đã đi qua trước
+            for img_page in pending_images:
+                blocks.append(("img", img_page, False))
+            pending_images = []
+            blocks.append(("h" if is_heading else "p", line, False))
+
+        if prev_page is not None:
+            pending_images.append(prev_page)
+        for img_page in pending_images:
+            blocks.append(("img", img_page, False))
+
+        # 3. Từ 3 tiêu đề liên tiếp trở lên (không có đoạn văn xen giữa) là mục lục: không ngắt trang cho từng dòng
+        text_idx = [i for i, b in enumerate(blocks) if b[0] in ("p", "h")]
+        run = []
+        for i in text_idx + [None]:
+            if i is not None and blocks[i][0] == "h":
+                run.append(i)
+                continue
+            if len(run) >= 3:
+                for j in run:
+                    blocks[j] = ("toc", blocks[j][1], False)
+            run = []
+
+        # 4. Xuất HTML
+        html_output = []
+        after_break = True
+        for kind, value, _ in blocks:
+            if kind == "toc":
+                html_output.append(f'<p class="toc-line">{cls._inline_markup(value)}</p>')
+                after_break = True
+            elif kind == "img":
+                if job_id:
+                    images_html = cls._get_page_images_html(job_id, value)
+                    if images_html:
+                        html_output.append(images_html)
+                        after_break = True
+            elif kind == "h":
+                html_output.append(f'<h2 class="chapter-title">{cls._inline_markup(value)}</h2>')
+                after_break = True
             else:
-                if not page_opened:
-                    html_output.append('<div class="page" id="page-1">')
-                    page_opened = True
-                    prev_page_num = "1"
-                
-                paragraphs = re.split(r'\n\s*\n', part)
-                for i, p in enumerate(paragraphs):
-                    p = p.strip()
-                    if not p:
-                        continue
-                    
-                    is_chapter = False
-                    if len(p) < 100 and (p.upper() == p or p.startswith("Chương") or p.startswith("Chapter") or p.startswith("CHƯƠNG")):
-                        is_chapter = True
-                        
-                    if is_chapter:
-                        html_output.append(f'<h2 class="chapter-title">{p}</h2>')
-                    else:
-                        p_cleaned = p.replace("\n", "<br/>")
-                        class_attr = ' class="first-p"' if i == 0 else ""
-                        html_output.append(f'<p{class_attr}>{p_cleaned}</p>')
-                        
-        if page_opened:
-            # Chèn hình ảnh của trang cuối cùng trước khi đóng trang cuối
-            if prev_page_num and job_id:
-                images_html = HTMLGeneratorService._get_page_images_html(job_id, prev_page_num)
-                if images_html:
-                    html_output.append(images_html)
-            html_output.append("</div><!-- end page -->")
-            
+                class_attr = ' class="first-p"' if after_break else ""
+                html_output.append(f'<p{class_attr}>{cls._inline_markup(value)}</p>')
+                after_break = False
+
         return "\n".join(html_output)
 
     @classmethod
@@ -356,6 +424,12 @@ class HTMLGeneratorService:
         
         .first-p {{
             text-indent: 0 !important;
+        }}
+
+        p.toc-line {{
+            text-indent: 0;
+            text-align: left;
+            margin-bottom: 0.2em;
         }}
 
         p {{
