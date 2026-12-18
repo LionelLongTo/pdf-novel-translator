@@ -42,3 +42,4 @@ translated_*.html
 *.sln
 *.swp
 .agy_workspace/
+.claude_workspace/

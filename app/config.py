@@ -29,6 +29,15 @@ class Settings:
     # Thư mục làm việc riêng (trống) cho agent, tránh để agent đụng vào source dự án
     ANTIGRAVITY_WORKDIR: Path = Path(os.getenv("ANTIGRAVITY_WORKDIR", str(BASE_DIR / ".agy_workspace")))
 
+    # Claude Code CLI (`claude -p`) - dùng tài khoản đã đăng nhập bằng `claude auth login`
+    CLAUDE_CLI_PATH: str = os.getenv("CLAUDE_CLI_PATH", "claude")
+    # sonnet / opus / haiku hoặc tên model đầy đủ
+    CLAUDE_MODEL: str = os.getenv("CLAUDE_MODEL", "sonnet")
+    CLAUDE_TIMEOUT: int = int(os.getenv("CLAUDE_TIMEOUT", "900"))
+    CLAUDE_WORKDIR: Path = Path(os.getenv("CLAUDE_WORKDIR", str(BASE_DIR / ".claude_workspace")))
+    # Claude từ chối dịch một chunk -> dịch lại chunk đó bằng Antigravity CLI (đặt False để tắt)
+    CLAUDE_REFUSAL_FALLBACK: bool = os.getenv("CLAUDE_REFUSAL_FALLBACK", "True").lower() in ("true", "1", "yes")
+
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./pdf_translator.db")
     
     UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))
