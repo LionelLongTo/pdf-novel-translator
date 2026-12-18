@@ -8,8 +8,14 @@ connect_args = {}
 if settings.DATABASE_URL.startswith("sqlite"):
     connect_args = {"check_same_thread": False}
 
+engine_kwargs = {}
+if not settings.DATABASE_URL.startswith("sqlite"):
+    # PostgreSQL từ xa (Neon): server tự đóng kết nối nhàn rỗi / khi mạng chập chờn
+    # -> kiểm tra kết nối trước khi dùng và thay kết nối cũ định kỳ, tránh lỗi "SSL connection has been closed unexpectedly"
+    engine_kwargs = {"pool_pre_ping": True, "pool_recycle": 300}
+
 engine = create_engine(
-    settings.DATABASE_URL, connect_args=connect_args
+    settings.DATABASE_URL, connect_args=connect_args, **engine_kwargs
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
