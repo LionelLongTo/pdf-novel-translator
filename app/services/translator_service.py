@@ -1,7 +1,10 @@
 import json
 import logging
+import os
 import re
-from typing import Dict, List, Tuple, Any
+import shutil
+import subprocess
+from typing import Dict, List, Optional, Tuple, Any
 from openai import OpenAI
 from app.config import settings
 
@@ -78,77 +81,92 @@ class TranslatorService:
 
         num_keys = len(keys)
         
-        # Thử đi thử lại qua tất cả các key tối đa 2 vòng
-        for key_attempt in range(num_keys * 2):
+        # Thử tối đa 3 keys khác nhau (mỗi key thử đúng 1 lần). Nếu lỗi, chuyển sang key tiếp theo ngay lập tức.
+        max_attempts = min(num_keys, 3)
+        for key_attempt in range(max_attempts):
             idx = (self._current_key_idx + key_attempt) % num_keys
             api_key = keys[idx]
             
-            # Thử lại 3 lần cho mỗi key nếu lỗi không phải 429
-            for retry in range(3):
-                try:
-                    logger.info(f"Đang gọi Gemini API sử dụng Key số {idx+1}/{num_keys} (Thử lần {retry+1})...")
-                    
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={api_key}"
-                    
-                    payload = {
-                        "contents": [
-                            {
-                                "role": "user",
-                                "parts": [{"text": user_content}]
-                            }
-                        ]
+            try:
+                logger.info(f"Đang gọi Gemini API sử dụng Key số {idx+1}/{num_keys}...")
+                
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={api_key}"
+                
+                payload = {
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [{"text": user_content}]
+                        }
+                    ]
+                }
+                
+                if system_prompt:
+                    payload["systemInstruction"] = {
+                        "parts": [{"text": system_prompt}]
                     }
                     
-                    if system_prompt:
-                        payload["systemInstruction"] = {
-                            "parts": [{"text": system_prompt}]
-                        }
-                        
-                    generation_config = {}
-                    if json_mode:
-                        generation_config["responseMimeType"] = "application/json"
-                    
-                    if generation_config:
-                        payload["generationConfig"] = generation_config
+                generation_config = {}
+                if json_mode:
+                    generation_config["responseMimeType"] = "application/json"
+                
+                if generation_config:
+                    payload["generationConfig"] = generation_config
 
-                    # Gọi request đồng bộ bằng httpx với timeout 60s
-                    with httpx.Client(timeout=60.0) as client:
-                        response = client.post(url, json=payload)
-                        response.raise_for_status()
-                        
-                        data = response.json()
-                        candidates = data.get("candidates", [])
-                        if not candidates:
-                            raise ValueError(f"Không nhận được candidates từ Gemini API. Response: {data}")
-                            
-                        content_parts = candidates[0].get("content", {}).get("parts", [])
-                        if not content_parts:
-                            raise ValueError(f"Không nhận được parts text từ Gemini API. Response: {data}")
-                            
-                        self._current_key_idx = idx
-                        return content_parts[0].get("text", "")
-                        
-                except httpx.HTTPStatusError as e:
-                    status_code = e.response.status_code
-                    response_text = e.response.text
-                    logger.warning(f"Key {idx+1} trả về lỗi HTTP {status_code}: {response_text}")
+                # Gọi request đồng bộ bằng httpx với timeout 60s
+                with httpx.Client(timeout=60.0) as client:
+                    response = client.post(url, json=payload)
+                    response.raise_for_status()
                     
-                    if status_code == 429:
-                        logger.warning("Lỗi 429 Rate Limit. Đang chuyển sang key tiếp theo ngay lập tức...")
-                        break
-                    else:
-                        if retry < 2:
-                            logger.warning(f"Lỗi hệ thống. Đang thử lại sau... (Lần {retry+2}/3)")
-                        else:
-                            logger.warning("Thử lại hết 3 lần vẫn thất bại. Đang chuyển sang key tiếp theo...")
-                except Exception as e:
-                    logger.warning(f"Gặp lỗi kết nối/hệ thống với Key {idx+1}: {e}")
-                    if retry < 2:
-                        logger.warning(f"Đang thử lại sau... (Lần {retry+2}/3)")
-                    else:
-                        logger.warning("Thử lại hết 3 lần vẫn thất bại. Đang chuyển sang key tiếp theo...")
+                    data = response.json()
+                    candidates = data.get("candidates", [])
+                    if not candidates:
+                        raise ValueError(f"Không nhận được candidates từ Gemini API. Response: {data}")
                         
-        raise RuntimeError("TẤT CẢ các API Key Gemini đều gặp lỗi và không thể hoàn thành yêu cầu.")
+                    content_parts = candidates[0].get("content", {}).get("parts", [])
+                    if not content_parts:
+                        raise ValueError(f"Không nhận được parts text từ Gemini API. Response: {data}")
+                        
+                    self._current_key_idx = idx
+                    return content_parts[0].get("text", "")
+                    
+            except httpx.HTTPStatusError as e:
+                status_code = e.response.status_code
+                response_text = e.response.text
+                logger.warning(f"Key {idx+1} trả về lỗi HTTP {status_code}: {response_text}. Đang chuyển sang key tiếp theo ngay lập tức...")
+            except Exception as e:
+                logger.warning(f"Gặp lỗi kết nối/hệ thống với Key {idx+1}: {e}. Đang chuyển sang key tiếp theo ngay lập tức...")
+                
+        raise RuntimeError("TẤT CẢ các API Key Gemini được thử đều gặp lỗi và không thể hoàn thành yêu cầu.")
+
+    def _call_openrouter_api(self, system_prompt: str, user_content: str, json_mode: bool = False) -> str:
+        """
+        Gọi OpenRouter API sử dụng client cấu hình mặc định.
+        """
+        if not self.api_key or self.api_key == "your_openrouter_api_key_here":
+            raise ValueError("Không cấu hình OpenRouter API Key hợp lệ.")
+            
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_content})
+        
+        response_format = None
+        if json_mode:
+            response_format = {"type": "json_object"}
+            
+        response = self.client.chat.completions.create(
+            model=self.model,
+            messages=messages,
+            response_format=response_format,
+            temperature=0.2 if json_mode else 0.3,
+            extra_body={
+                "provider": {
+                    "allow_fallbacks": settings.OPENROUTER_ALLOW_FALLBACKS
+                }
+            }
+        )
+        return response.choices[0].message.content
 
     def _call_alibaba_api(self, system_prompt: str, user_content: str, model: str = "deepseek-v4-pro", json_mode: bool = False) -> str:
         """
@@ -181,6 +199,106 @@ class TranslatorService:
             temperature=0.2 if json_mode else 0.3
         )
         return response.choices[0].message.content
+
+    @staticmethod
+    def _resolve_antigravity_model(model: Optional[str]) -> str:
+        """
+        Job lưu translator_model chung cho mọi provider (mặc định 'deepseek-v4-pro').
+        Chỉ dùng model của job nếu nó là slug của agy (gemini-...), nếu không thì lấy từ .env.
+        """
+        if model and model.lower().startswith("gemini"):
+            return model
+        return settings.ANTIGRAVITY_MODEL
+
+    def _call_antigravity_cli(self, system_prompt: str, user_content: str, model: Optional[str] = None, json_mode: bool = False) -> str:
+        """
+        Gọi Antigravity CLI (`agy`) ở chế độ headless.
+        Prompt được gửi qua stdin dạng stream-json (tránh giới hạn độ dài dòng lệnh của Windows),
+        kết quả đọc từ event `result` trong NDJSON trả về ở stdout.
+        Yêu cầu: đã cài `agy` và đăng nhập một lần bằng phiên `agy` tương tác.
+        """
+        cli = settings.ANTIGRAVITY_CLI_PATH
+        exe = shutil.which(cli) or (cli if os.path.isfile(cli) else None)
+        if not exe:
+            raise RuntimeError(
+                f"Không tìm thấy Antigravity CLI ('{cli}'). Hãy cài agy và/hoặc đặt ANTIGRAVITY_CLI_PATH trong file .env."
+            )
+
+        cmd = [exe, "--input-format", "stream-json", "--output-format", "stream-json"]
+        model_slug = self._resolve_antigravity_model(model)
+        if model_slug:
+            cmd += ["--model", model_slug]
+        if settings.ANTIGRAVITY_EFFORT:
+            cmd += ["--effort", settings.ANTIGRAVITY_EFFORT]
+
+        # agy không có cờ system prompt riêng: ghép hướng dẫn hệ thống vào đầu tin nhắn
+        guard = (
+            "IMPORTANT: This is a pure text task. Do NOT use any tools, do NOT read, create or edit files, "
+            "do NOT run commands. Answer directly in your reply."
+        )
+        if json_mode:
+            guard += " Reply with a single valid JSON object only, no markdown fences, no extra text."
+        parts = [guard]
+        if system_prompt:
+            parts.append(system_prompt)
+        parts.append(user_content)
+        prompt = "\n\n".join(parts)
+
+        stdin_payload = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+
+        workdir = settings.ANTIGRAVITY_WORKDIR
+        workdir.mkdir(parents=True, exist_ok=True)
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        logger.info(f"Đang gọi Antigravity CLI (model: {model_slug or 'mặc định'}, {len(prompt)} ký tự)...")
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=stdin_payload,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=settings.ANTIGRAVITY_TIMEOUT,
+                cwd=str(workdir),
+                creationflags=creationflags,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"Antigravity CLI quá thời gian chờ ({settings.ANTIGRAVITY_TIMEOUT}s).")
+
+        result_event = None
+        deltas: List[str] = []
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("event") == "result":
+                result_event = event.get("result") or {}
+            elif event.get("event") == "step_update":
+                step = event.get("step_update") or {}
+                if step.get("step_type") == "agent_response" and step.get("text_delta"):
+                    deltas.append(step["text_delta"])
+
+        stderr_tail = (proc.stderr or "").strip()[-1000:]
+        if result_event is not None:
+            status = result_event.get("status")
+            if status != "SUCCESS":
+                raise RuntimeError(
+                    f"Antigravity CLI trả về status={status}: {result_event.get('error') or stderr_tail}"
+                )
+            response = result_event.get("response") or ""
+            if response.strip():
+                return response
+
+        if proc.returncode != 0:
+            raise RuntimeError(f"Antigravity CLI lỗi (exit {proc.returncode}): {stderr_tail}")
+        if deltas:
+            return "".join(deltas)
+        raise RuntimeError(f"Antigravity CLI không trả về nội dung. stderr: {stderr_tail}")
 
     def scan_glossary_suggestions(self, text: str, provider: str = "openrouter", model: str = "deepseek-v4-pro") -> List[Dict[str, str]]:
         """
@@ -218,8 +336,18 @@ Introductory Text:
                 except Exception as e:
                     logger.warning(f"Lỗi khi quét/phân tích Glossary từ Google Gemini API ở lượt thử {attempt+1}: {e}")
                     if attempt == max_retries - 1:
-                        logger.error(f"Đã thử quét {max_retries} lần từ Google Gemini API nhưng đều thất bại: {e}")
-                        raise e
+                        logger.warning("Tất cả các Gemini keys quét Glossary đều thất bại. Thử quét bằng OpenRouter làm dự phòng cuối cùng...")
+                        try:
+                            content = self._call_openrouter_api(
+                                system_prompt="",
+                                user_content=prompt,
+                                json_mode=True
+                            )
+                            parsed = self._clean_and_parse_json(content)
+                            return parsed.get("glossary", [])
+                        except Exception as openrouter_err:
+                            logger.error(f"Lỗi quét bằng OpenRouter dự phòng: {openrouter_err}")
+                            raise e
 
         if provider == "alibaba":
             max_retries = 3
@@ -236,8 +364,46 @@ Introductory Text:
                     return parsed.get("glossary", [])
                 except Exception as e:
                     logger.warning(f"Lỗi khi quét/phân tích Glossary từ Alibaba Cloud API ở lượt thử {attempt+1}: {e}")
+                    logger.warning("Bộ lọc an toàn Alibaba kích hoạt hoặc lỗi API. Tự động chuyển hướng sang quét bằng Google Gemini dự phòng...")
+                    try:
+                        content = self._call_gemini_api(
+                            system_prompt="",
+                            user_content=prompt,
+                            json_mode=True
+                        )
+                        parsed = self._clean_and_parse_json(content)
+                        return parsed.get("glossary", [])
+                    except Exception as gemini_err:
+                        logger.warning(f"Lỗi khi quét dự phòng bằng Google Gemini: {gemini_err}. Thử quét bằng OpenRouter dự phòng cuối cùng...")
+                        try:
+                            content = self._call_openrouter_api(
+                                system_prompt="",
+                                user_content=prompt,
+                                json_mode=True
+                            )
+                            parsed = self._clean_and_parse_json(content)
+                            return parsed.get("glossary", [])
+                        except Exception as openrouter_err:
+                            logger.error(f"Lỗi quét bằng OpenRouter dự phòng cuối cùng: {openrouter_err}")
+                            if attempt == max_retries - 1:
+                                raise e
+
+        if provider == "antigravity":
+            max_retries = 2
+            for attempt in range(max_retries):
+                try:
+                    logger.info(f"Đang quét Glossary bằng Antigravity CLI (Lượt thử {attempt+1}/{max_retries})...")
+                    content = self._call_antigravity_cli(
+                        system_prompt="",
+                        user_content=prompt,
+                        model=model,
+                        json_mode=True
+                    )
+                    parsed = self._clean_and_parse_json(content)
+                    return parsed.get("glossary", [])
+                except Exception as e:
+                    logger.warning(f"Lỗi khi quét Glossary bằng Antigravity CLI ở lượt thử {attempt+1}: {e}")
                     if attempt == max_retries - 1:
-                        logger.error(f"Đã thử quét {max_retries} lần từ Alibaba Cloud API nhưng đều thất bại: {e}")
                         raise e
 
         if not self.api_key or self.api_key == "your_openrouter_api_key_here":
@@ -283,7 +449,8 @@ Introductory Text:
         """
         Dịch một chunk text bằng cách gọi API OpenRouter hoặc Google Gemini.
         """
-        if not self.api_key or self.api_key == "your_openrouter_api_key_here":
+        no_openrouter_key = not self.api_key or self.api_key == "your_openrouter_api_key_here"
+        if no_openrouter_key and translator_provider != "antigravity":
             pages = re.findall(r"--- PAGE (\d+) ---", text)
             page_info = f"Pages: {', '.join(pages)}" if pages else "chunk"
             mock_translation = f"--- BẢN DỊCH DEMO ({page_info}) ---\nĐây là bản dịch mẫu vì chưa có API Key OpenRouter. Văn bản gốc bắt đầu bằng: '{text[:100]}...'"
@@ -328,33 +495,53 @@ Output format: You MUST respond in plain text using the following exact structur
 
         try:
             if translator_provider == "google":
-                content = self._call_gemini_api(
-                    system_prompt=system_prompt,
-                    user_content=user_content,
-                    json_mode=False
-                )
+                try:
+                    content = self._call_gemini_api(
+                        system_prompt=system_prompt,
+                        user_content=user_content,
+                        json_mode=False
+                    )
+                except Exception as e:
+                    logger.warning(f"Tất cả các Gemini keys đều thất bại: {e}. Tự động chuyển hướng sang OpenRouter làm dự phòng cuối cùng...")
+                    content = self._call_openrouter_api(
+                        system_prompt=system_prompt,
+                        user_content=user_content
+                    )
             elif translator_provider == "alibaba":
-                content = self._call_alibaba_api(
+                try:
+                    content = self._call_alibaba_api(
+                        system_prompt=system_prompt,
+                        user_content=user_content,
+                        model=translator_model,
+                        json_mode=False
+                    )
+                except Exception as e:
+                    logger.warning(f"Alibaba API gặp lỗi hoặc kích hoạt bộ lọc nội dung (400): {e}. Tự động sử dụng Google Gemini làm dự phòng...")
+                    try:
+                        content = self._call_gemini_api(
+                            system_prompt=system_prompt,
+                            user_content=user_content,
+                            json_mode=False
+                        )
+                    except Exception as gemini_err:
+                        logger.warning(f"Tất cả các Gemini keys dự phòng cũng thất bại: {gemini_err}. Tự động chuyển hướng sang OpenRouter làm dự phòng cuối cùng...")
+                        content = self._call_openrouter_api(
+                            system_prompt=system_prompt,
+                            user_content=user_content
+                        )
+            elif translator_provider == "antigravity":
+                # Không tự chuyển sang provider khác: lỗi sẽ được translation_manager thử lại
+                content = self._call_antigravity_cli(
                     system_prompt=system_prompt,
                     user_content=user_content,
                     model=translator_model,
                     json_mode=False
                 )
             else:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_content}
-                    ],
-                    temperature=0.3,
-                    extra_body={
-                        "provider": {
-                            "allow_fallbacks": settings.OPENROUTER_ALLOW_FALLBACKS
-                        }
-                    }
+                content = self._call_openrouter_api(
+                    system_prompt=system_prompt,
+                    user_content=user_content
                 )
-                content = response.choices[0].message.content
             
             # Parse text bằng tag ranh giới
             translated_text = ""

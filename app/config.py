@@ -20,6 +20,15 @@ class Settings:
     # Mặc định sử dụng URL Singapore International hoặc URL được cấu hình từ .env
     ALIBABA_BASE_URL: str = os.getenv("ALIBABA_BASE_URL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
     
+    # Antigravity CLI (agy) - chạy headless qua subprocess, dùng tài khoản Google đã đăng nhập sẵn bằng `agy`
+    ANTIGRAVITY_CLI_PATH: str = os.getenv("ANTIGRAVITY_CLI_PATH", "agy")
+    # Để trống = dùng model mặc định của agy. Xem danh sách bằng lệnh `agy models`
+    ANTIGRAVITY_MODEL: str = os.getenv("ANTIGRAVITY_MODEL", "")
+    ANTIGRAVITY_EFFORT: str = os.getenv("ANTIGRAVITY_EFFORT", "")
+    ANTIGRAVITY_TIMEOUT: int = int(os.getenv("ANTIGRAVITY_TIMEOUT", "600"))
+    # Thư mục làm việc riêng (trống) cho agent, tránh để agent đụng vào source dự án
+    ANTIGRAVITY_WORKDIR: Path = Path(os.getenv("ANTIGRAVITY_WORKDIR", str(BASE_DIR / ".agy_workspace")))
+
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./pdf_translator.db")
     
     UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))
