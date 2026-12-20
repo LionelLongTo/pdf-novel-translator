@@ -57,6 +57,9 @@ class JobStatusResponse(BaseModel):
     # True khi vòng lặp dịch đang chạy thật (status 'translating' mà False = bị gián đoạn)
     is_running: bool = False
     display_name: str = ""
+    queue_position: Optional[int] = None  # vị trí trong hàng đợi (1 = sắp chạy)
+    eta_seconds: Optional[int] = None  # thời gian dịch còn lại ước tính theo tốc độ thực tế
+    sec_per_page: Optional[float] = None  # tốc độ dùng để ước tính (giây/trang)
 
     class Config:
         from_attributes = True

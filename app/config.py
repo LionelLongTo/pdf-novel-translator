@@ -38,6 +38,10 @@ class Settings:
     # Claude từ chối dịch một chunk -> dịch lại chunk đó bằng Antigravity CLI (đặt False để tắt)
     CLAUDE_REFUSAL_FALLBACK: bool = os.getenv("CLAUDE_REFUSAL_FALLBACK", "True").lower() in ("true", "1", "yes")
 
+    # Hàng đợi dịch: số cuốn chạy cùng lúc mặc định (đổi được trên giao diện, lưu ở RUNTIME_SETTINGS_FILE)
+    MAX_CONCURRENT_JOBS: int = int(os.getenv("MAX_CONCURRENT_JOBS", "2"))
+    RUNTIME_SETTINGS_FILE: Path = Path(os.getenv("RUNTIME_SETTINGS_FILE", str(BASE_DIR / "runtime_settings.json")))
+
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./pdf_translator.db")
     
     UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))

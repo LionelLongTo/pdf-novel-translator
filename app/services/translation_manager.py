@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import threading
+import time
 
 from app.config import settings
 from app.models import TranslationJob, TranslationChunk, GlossaryItem
@@ -14,6 +15,7 @@ from app.services.pdf_service import PDFService
 from app.services.translator_service import TranslatorService, NonRetryableTranslationError
 from app.services.html_generator_service import HTMLGeneratorService
 from app.database import SessionLocal
+from app.services import runtime_settings
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,87 @@ class TranslationManager:
     # trạng thái cũ còn sót lại sau khi server khởi động lại)
     _active_jobs: set = set()
     _active_lock = threading.Lock()
+    # Khóa cho việc xếp hàng / lấy job từ hàng đợi (tránh chạy quá số cuốn cho phép)
+    _queue_lock = threading.RLock()
+    # Tốc độ đo được của từng job trong lần chạy hiện tại: {job_id: {"sec_per_page": x, "samples": n}}
+    _job_speed: dict = {}
+
+    @classmethod
+    def running_count(cls) -> int:
+        with cls._active_lock:
+            return len(cls._active_jobs)
+
+    @classmethod
+    def _spawn_loop(cls, job_id: str) -> None:
+        """Chạy vòng dịch của job trên một luồng riêng; job phải được đăng ký vào _active_jobs trước."""
+        threading.Thread(
+            target=cls.execute_translation_loop, args=(job_id, True),
+            daemon=True, name=f"translate-{job_id[:8]}"
+        ).start()
+
+    @classmethod
+    def dispatch_queue(cls) -> None:
+        """Lấy các job đang chờ trong hàng đợi (cũ nhất trước) và cho chạy khi còn chỗ."""
+        with cls._queue_lock:
+            db = SessionLocal()
+            try:
+                while cls.running_count() < runtime_settings.get_max_concurrent():
+                    job = db.query(TranslationJob).filter(TranslationJob.status == "queued") \
+                        .order_by(TranslationJob.queued_at.asc(), TranslationJob.created_at.asc()).first()
+                    if not job:
+                        break
+                    job.status = "translating"
+                    job.queued_at = None
+                    job.error_message = ""
+                    db.query(TranslationChunk).filter(
+                        TranslationChunk.job_id == job.id, TranslationChunk.status == "translating"
+                    ).update({"status": "pending"})
+                    db.commit()
+                    with cls._active_lock:
+                        cls._active_jobs.add(job.id)
+                    logger.info(f"Hàng đợi: bắt đầu dịch Job {job.id} ({job.filename}).")
+                    cls._spawn_loop(job.id)
+            except Exception as e:
+                logger.error(f"Lỗi khi lấy job từ hàng đợi: {e}", exc_info=True)
+            finally:
+                db.close()
+
+    @classmethod
+    def queue_position(cls, db: Session, job: TranslationJob):
+        if job.status != "queued":
+            return None
+        if not job.queued_at:
+            return 1
+        ahead = db.query(TranslationJob).filter(
+            TranslationJob.status == "queued",
+            TranslationJob.queued_at < job.queued_at
+        ).count()
+        return ahead + 1
+
+    @classmethod
+    def estimate_seconds(cls, db: Session, job: TranslationJob):
+        """
+        Ước tính thời gian dịch còn lại (giây) theo tốc độ thực tế: ưu tiên tốc độ đo được của chính job
+        trong lần chạy này, nếu chưa có thì dùng tốc độ trung bình đã đo của provider/model đó.
+        Trả về (eta_seconds, sec_per_page) hoặc (None, None) khi chưa có dữ liệu.
+        """
+        if job.status not in ("translating", "queued", "paused", "pending", "scanned") or (job.progress or 0) >= 100:
+            return None, None
+        speed = (cls._job_speed.get(job.id) or {}).get("sec_per_page") \
+            or runtime_settings.get_speed(runtime_settings.speed_key(job.translator_provider, job.translator_model))
+        if not speed:
+            return None, None
+        remaining_pages = 0
+        for start, end in db.query(TranslationChunk.start_page, TranslationChunk.end_page).filter(
+            TranslationChunk.job_id == job.id, TranslationChunk.status != "completed"
+        ).all():
+            remaining_pages += end - start + 1
+        return int(remaining_pages * speed), round(speed, 1)
+
+    @classmethod
+    def fill_runtime_fields(cls, db: Session, job: TranslationJob, response) -> None:
+        response.queue_position = cls.queue_position(db, job)
+        response.eta_seconds, response.sec_per_page = cls.estimate_seconds(db, job)
 
     @classmethod
     def is_job_running(cls, job_id: str) -> bool:
@@ -148,16 +231,28 @@ class TranslationManager:
                 TranslationChunk.status == "translating"
             ).update({"status": "pending"})
 
-        # Chuyển trạng thái Job sang đang dịch và kích hoạt Background Task
-        JobRepository.update_status(db, job_id, status="translating", error_message="")
-        db.commit()
-        
-        # Đăng ký luồng dịch chạy nền (không mở vòng lặp thứ hai nếu cuốn này đang được dịch)
-        if cls.is_job_running(job_id):
-            logger.info(f"Job {job_id} đang được dịch, chỉ cập nhật cấu hình, không mở thêm vòng lặp.")
-        else:
-            background_tasks.add_task(cls.execute_translation_loop, job_id)
-        
+        with cls._queue_lock:
+            if cls.is_job_running(job_id):
+                # Đang dịch: chỉ cập nhật cấu hình, không mở thêm vòng lặp
+                JobRepository.update_status(db, job_id, status="translating", error_message="")
+                db.commit()
+                logger.info(f"Job {job_id} đang được dịch, chỉ cập nhật cấu hình, không mở thêm vòng lặp.")
+            elif cls.running_count() >= runtime_settings.get_max_concurrent():
+                # Đủ số cuốn chạy cùng lúc: xếp vào hàng đợi
+                job.status = "queued"
+                job.queued_at = job.queued_at or datetime.utcnow()
+                job.error_message = ""
+                db.commit()
+                logger.info(f"Job {job_id} vào hàng đợi (đang chạy {cls.running_count()} cuốn).")
+            else:
+                job.status = "translating"
+                job.queued_at = None
+                job.error_message = ""
+                db.commit()
+                with cls._active_lock:
+                    cls._active_jobs.add(job_id)
+                cls._spawn_loop(job_id)
+        db.refresh(job)
         return job
 
     @classmethod
@@ -203,23 +298,30 @@ class TranslationManager:
         if not job:
             raise ValueError("Không tìm thấy Job dịch thuật.")
             
-        if job.status == "translating":
+        if job.status in ("translating", "queued"):
+            job.queued_at = None
             JobRepository.update_status(db, job_id, status="paused")
             
         return job
 
     @classmethod
-    def execute_translation_loop(cls, job_id: str):
-        with cls._active_lock:
-            if job_id in cls._active_jobs:
-                logger.info(f"Job {job_id} đã có vòng lặp dịch đang chạy, bỏ qua lần gọi trùng.")
-                return
-            cls._active_jobs.add(job_id)
+    def execute_translation_loop(cls, job_id: str, preregistered: bool = False):
+        if not preregistered:
+            with cls._active_lock:
+                if job_id in cls._active_jobs:
+                    logger.info(f"Job {job_id} đã có vòng lặp dịch đang chạy, bỏ qua lần gọi trùng.")
+                    return
+                cls._active_jobs.add(job_id)
         try:
             cls._run_translation_loop(job_id)
+        except Exception as e:
+            logger.error(f"Vòng dịch của Job {job_id} dừng do lỗi: {e}", exc_info=True)
         finally:
             with cls._active_lock:
                 cls._active_jobs.discard(job_id)
+            cls._job_speed.pop(job_id, None)
+            # Còn chỗ trống: cho cuốn tiếp theo trong hàng đợi chạy
+            cls.dispatch_queue()
 
     @classmethod
     def _run_translation_loop(cls, job_id: str):
@@ -307,6 +409,7 @@ class TranslationManager:
             vi_text = ""
             summary_updates = ""
             
+            chunk_started = time.monotonic()
             while retry_count < max_retries and not translation_success:
                 try:
                     vi_text, summary_updates = translator.translate_chunk(
@@ -332,7 +435,6 @@ class TranslationManager:
                         f"Lỗi dịch chunk {start_page}-{end_page} lần {retry_count}/{max_retries}: {e}"
                     )
                     if retry_count < max_retries:
-                        import time
                         wait_time = retry_count * 3  # Chờ tăng dần: 3s, 6s
                         logger.info(f"Đang đợi {wait_time} giây trước khi thử lại...")
                         time.sleep(wait_time)
@@ -355,6 +457,21 @@ class TranslationManager:
                         translated_text=vi_text,
                         summary_update=summary_updates
                     )
+                    chunk.translated_at = datetime.utcnow()
+
+                    # Ghi nhận tốc độ thực tế (giây/trang) cho job này và cho provider/model
+                    elapsed = time.monotonic() - chunk_started
+                    pages = end_page - start_page + 1
+                    if pages > 0 and elapsed > 0:
+                        prev = cls._job_speed.get(job_id)
+                        spp = elapsed / pages
+                        cls._job_speed[job_id] = {
+                            "sec_per_page": spp if not prev else 0.3 * spp + 0.7 * prev["sec_per_page"],
+                            "samples": (prev or {}).get("samples", 0) + 1,
+                        }
+                        runtime_settings.record_speed(
+                            runtime_settings.speed_key(translator_provider, translator_model), elapsed, pages
+                        )
                     
                     # Cập nhật tóm tắt cốt truyện cuộn chiếu
                     new_summary = job.running_summary

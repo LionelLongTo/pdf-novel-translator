@@ -58,16 +58,14 @@ class HTMLGeneratorService:
         return text
 
     @classmethod
-    def _text_to_html_paragraphs(cls, text: str, job_id: str = None) -> str:
+    def build_blocks(cls, text: str) -> list:
         """
-        Dựng HTML từ bản dịch có marker '--- PAGE X ---'.
-        - Mỗi dòng là một đoạn văn (AI trả về mỗi đoạn một dòng).
-        - Câu bị cắt ngang ở ranh giới trang của PDF gốc (hoặc bị xuống dòng cứng) được nối lại thành một đoạn.
-        - Dòng 'CHƯƠNG ...' thành tiêu đề chương; dòng ngắn ngay sau (vd. '246') được gộp vào tiêu đề.
-        - Ảnh minh họa của trang được chèn sau đoạn văn cuối cùng của trang đó.
+        Dựng cấu trúc sách từ bản dịch có marker '--- PAGE X ---'. Trả về danh sách (kind, value, _):
+        kind là 'h' (tiêu đề chương), 'p' (đoạn văn), 'sec' (số đoạn), 'brk' (chuyển cảnh),
+        'toc' (dòng mục lục) hoặc 'img' (ảnh của trang value). Dùng chung cho PDF/HTML và chế độ đọc truyện.
         """
         if not text:
-            return ""
+            return []
 
         # 1. Tách thành chuỗi dòng kèm số trang
         lines = []  # (page_num, line)
@@ -194,6 +192,18 @@ class HTMLGeneratorService:
                 for j in run:
                     blocks[j] = ("toc", blocks[j][1], False)
             run = []
+
+        return blocks
+
+    @classmethod
+    def _text_to_html_paragraphs(cls, text: str, job_id: str = None) -> str:
+        """
+        Dựng HTML từ bản dịch có marker '--- PAGE X ---' (xem build_blocks): mỗi dòng là một đoạn văn,
+        câu vắt trang được nối lại, có tiêu đề chương, mục lục và ảnh minh họa theo trang.
+        """
+        blocks = cls.build_blocks(text)
+        if not blocks:
+            return ""
 
         # 4. Xuất HTML
         html_output = []

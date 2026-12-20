@@ -35,6 +35,7 @@ def list_jobs(db: Session = Depends(get_db)):
         response.has_html = has_html
         response.is_running = TranslationManager.is_job_running(job.id)
         response.display_name = TranslationManager.display_title(job.filename)
+        TranslationManager.fill_runtime_fields(db, job, response)
         result.append(response)
     return result
 
@@ -101,6 +102,7 @@ def start_translation(
         response.has_html = has_html
         response.is_running = TranslationManager.is_job_running(job.id)
         response.display_name = TranslationManager.display_title(job.filename)
+        TranslationManager.fill_runtime_fields(db, job, response)
         return response
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -164,6 +166,7 @@ def update_job_settings(
     response.has_html = has_html
     response.is_running = TranslationManager.is_job_running(job.id)
     response.display_name = TranslationManager.display_title(job.filename)
+    TranslationManager.fill_runtime_fields(db, job, response)
     return response
 
 
@@ -186,6 +189,7 @@ def pause_translation(job_id: str, db: Session = Depends(get_db)):
         response.has_html = has_html
         response.is_running = TranslationManager.is_job_running(job.id)
         response.display_name = TranslationManager.display_title(job.filename)
+        TranslationManager.fill_runtime_fields(db, job, response)
         return response
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -211,6 +215,7 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
     response.has_html = has_html
     response.is_running = TranslationManager.is_job_running(job.id)
     response.display_name = TranslationManager.display_title(job.filename)
+    TranslationManager.fill_runtime_fields(db, job, response)
     return response
 
 
@@ -308,6 +313,29 @@ def download_html(job_id: str, db: Session = Depends(get_db)):
     )
 
 
+@router.get("/{job_id}/reader")
+def get_reader_content(job_id: str, db: Session = Depends(get_db)):
+    """
+    Nội dung cho chế độ đọc truyện: chỉ bản tiếng Việt, đã dựng thành đoạn văn / tiêu đề chương
+    (cùng logic với PDF: bỏ watermark, nối câu vắt trang, nhận tiêu đề chương). Dùng được cả khi đang dịch dở.
+    """
+    from app.models import TranslationChunk
+    from app.services.html_generator_service import HTMLGeneratorService
+    job = JobRepository.get_by_id(db, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy Job.")
+    chunks = db.query(TranslationChunk).filter(TranslationChunk.job_id == job_id).order_by(TranslationChunk.start_page.asc()).all()
+    done = [c for c in chunks if c.status == "completed" and c.translated_text]
+    blocks = HTMLGeneratorService.build_blocks("\n\n".join(c.translated_text for c in done))
+    return {
+        "job_id": job.id,
+        "title": TranslationManager.display_title(job.filename),
+        "translated_chunks": len(done),
+        "total_chunks": len(chunks),
+        "blocks": [{"type": kind, "text": value} for kind, value, _ in blocks if kind != "img"],
+    }
+
+
 @router.delete("/{job_id}")
 def delete_job(job_id: str, db: Session = Depends(get_db)):
     """
@@ -385,4 +413,5 @@ def reset_job_translation(
     response.has_html = has_html
     response.is_running = TranslationManager.is_job_running(job.id)
     response.display_name = TranslationManager.display_title(job.filename)
+    TranslationManager.fill_runtime_fields(db, job, response)
     return response

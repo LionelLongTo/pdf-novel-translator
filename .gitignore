@@ -44,3 +44,4 @@ translated_*.html
 .agy_workspace/
 .claude_workspace/
 app/resources/fonts/*-flat.ttf
+runtime_settings.json

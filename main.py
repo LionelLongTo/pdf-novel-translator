@@ -5,7 +5,7 @@ import logging
 
 from app.database import engine, Base
 from app.config import settings
-from app.handlers import translate_router, glossary_router
+from app.handlers import translate_router, glossary_router, queue_router
 
 # Cấu hình logging
 logging.basicConfig(
@@ -31,6 +31,12 @@ try:
             logger.info("Đang thực hiện nâng cấp database: thêm cột translator_provider vào bảng translation_jobs...")
             with engine.connect() as conn:
                 conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN translator_provider VARCHAR(50) DEFAULT 'openrouter';"))
+                conn.commit()
+            logger.info("Nâng cấp database thành công.")
+        if "queued_at" not in columns:
+            logger.info("Đang thực hiện nâng cấp database: thêm cột queued_at vào bảng translation_jobs...")
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN queued_at TIMESTAMP NULL;"))
                 conn.commit()
             logger.info("Nâng cấp database thành công.")
         if "translator_model" not in columns:
@@ -64,6 +70,15 @@ app.add_middleware(
 # Đăng ký các router
 app.include_router(translate_router, prefix="/api")
 app.include_router(glossary_router, prefix="/api")
+app.include_router(queue_router, prefix="/api")
+
+
+@app.on_event("startup")
+def resume_translation_queue():
+    """Khi server khởi động: cho các cuốn đang chờ trong hàng đợi chạy (trong giới hạn số cuốn cùng lúc)."""
+    import threading
+    from app.services.translation_manager import TranslationManager
+    threading.Thread(target=TranslationManager.dispatch_queue, daemon=True, name="queue-dispatch").start()
 
 @app.get("/")
 def read_root():
