@@ -20,6 +20,24 @@ class Settings:
     # Mặc định sử dụng URL Singapore International hoặc URL được cấu hình từ .env
     ALIBABA_BASE_URL: str = os.getenv("ALIBABA_BASE_URL", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1")
     
+    # Antigravity CLI (agy) - chạy headless qua subprocess, dùng tài khoản Google đã đăng nhập sẵn bằng `agy`
+    ANTIGRAVITY_CLI_PATH: str = os.getenv("ANTIGRAVITY_CLI_PATH", "agy")
+    # Để trống = dùng model mặc định của agy. Xem danh sách bằng lệnh `agy models`
+    ANTIGRAVITY_MODEL: str = os.getenv("ANTIGRAVITY_MODEL", "")
+    ANTIGRAVITY_EFFORT: str = os.getenv("ANTIGRAVITY_EFFORT", "")
+    ANTIGRAVITY_TIMEOUT: int = int(os.getenv("ANTIGRAVITY_TIMEOUT", "600"))
+    # Thư mục làm việc riêng (trống) cho agent, tránh để agent đụng vào source dự án
+    ANTIGRAVITY_WORKDIR: Path = Path(os.getenv("ANTIGRAVITY_WORKDIR", str(BASE_DIR / ".agy_workspace")))
+
+    # Claude Code CLI (`claude -p`) - dùng tài khoản đã đăng nhập bằng `claude auth login`
+    CLAUDE_CLI_PATH: str = os.getenv("CLAUDE_CLI_PATH", "claude")
+    # sonnet / opus / haiku hoặc tên model đầy đủ
+    CLAUDE_MODEL: str = os.getenv("CLAUDE_MODEL", "sonnet")
+    CLAUDE_TIMEOUT: int = int(os.getenv("CLAUDE_TIMEOUT", "900"))
+    CLAUDE_WORKDIR: Path = Path(os.getenv("CLAUDE_WORKDIR", str(BASE_DIR / ".claude_workspace")))
+    # Claude từ chối dịch một chunk -> dịch lại chunk đó bằng Antigravity CLI (đặt False để tắt)
+    CLAUDE_REFUSAL_FALLBACK: bool = os.getenv("CLAUDE_REFUSAL_FALLBACK", "True").lower() in ("true", "1", "yes")
+
     DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./pdf_translator.db")
     
     UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR", str(BASE_DIR / "uploads")))

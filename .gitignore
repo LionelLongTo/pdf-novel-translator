@@ -41,3 +41,5 @@ translated_*.html
 *.njsproj
 *.sln
 *.swp
+.agy_workspace/
+.claude_workspace/

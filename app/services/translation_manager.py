@@ -9,7 +9,7 @@ from app.config import settings
 from app.models import TranslationJob, TranslationChunk, GlossaryItem
 from app.repositories import JobRepository, ChunkRepository, GlossaryRepository
 from app.services.pdf_service import PDFService
-from app.services.translator_service import TranslatorService
+from app.services.translator_service import TranslatorService, NonRetryableTranslationError
 from app.services.html_generator_service import HTMLGeneratorService
 from app.database import SessionLocal
 
@@ -248,6 +248,12 @@ class TranslationManager:
                         translator_model=translator_model
                     )
                     translation_success = True
+                except NonRetryableTranslationError as e:
+                    # Thử lại cũng vô ích (tài khoản bị khóa, chưa đăng nhập, sai model...): dừng ngay
+                    retry_count += 1
+                    last_error = e
+                    logger.error(f"Lỗi không thể thử lại khi dịch chunk {start_page}-{end_page}: {e}")
+                    break
                 except Exception as e:
                     retry_count += 1
                     last_error = e
@@ -297,7 +303,7 @@ class TranslationManager:
                     logger.info(f"Lưu thành công kết quả dịch trang {start_page}-{end_page} cho Job {job_id}.")
                 else:
                     # Ghi nhận lỗi sau 3 lần thử thất bại
-                    error_msg = f"Lỗi dịch tại trang {start_page}-{end_page} sau 3 lần thử: {str(last_error)}"
+                    error_msg = f"Lỗi dịch tại trang {start_page}-{end_page} sau {retry_count} lần thử: {str(last_error)}"
                     ChunkRepository.update_status(db, chunk_id, status="failed", error_message=str(last_error))
                     JobRepository.update_status(db, job_id, status="failed", error_message=error_msg)
                     logger.error(f"Ghi nhận thất bại dịch chunk {start_page}-{end_page}: {last_error}")
