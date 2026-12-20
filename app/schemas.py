@@ -54,6 +54,9 @@ class JobStatusResponse(BaseModel):
     updated_at: datetime
     has_pdf: bool = False
     has_html: bool = False
+    # True khi vòng lặp dịch đang chạy thật (status 'translating' mà False = bị gián đoạn)
+    is_running: bool = False
+    display_name: str = ""
 
     class Config:
         from_attributes = True

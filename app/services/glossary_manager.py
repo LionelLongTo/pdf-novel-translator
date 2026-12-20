@@ -20,8 +20,10 @@ class GlossaryManager:
         if scan_end_page == 0:
             raise ValueError("Tài liệu không có nội dung trang.")
             
-        # Cập nhật trạng thái sang đang quét
-        JobRepository.update_status(db, job_id, status="scanning")
+        # Chỉ đổi trạng thái sách khi sách chưa bắt đầu dịch; sách đã dịch xong / tạm dừng / dở dang giữ nguyên trạng thái
+        track_status = job.status in ("pending", "scanning", "scanned", "failed") and not job.progress
+        if track_status:
+            JobRepository.update_status(db, job_id, status="scanning")
         
         try:
             # 1. Trích xuất văn bản đầu sách
@@ -49,10 +51,12 @@ class GlossaryManager:
             GlossaryRepository.bulk_create(db, job_id, db_items, commit=True)
             
             # Cập nhật trạng thái hoàn thành quét
-            JobRepository.update_status(db, job_id, status="scanned")
+            if track_status:
+                JobRepository.update_status(db, job_id, status="scanned")
             
             return db_items
             
         except Exception as e:
-            JobRepository.update_status(db, job_id, status="failed", error_message=f"Lỗi quét thuật ngữ: {str(e)}")
+            if track_status:
+                JobRepository.update_status(db, job_id, status="failed", error_message=f"Lỗi quét thuật ngữ: {str(e)}")
             raise e

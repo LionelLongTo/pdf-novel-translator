@@ -33,6 +33,8 @@ def list_jobs(db: Session = Depends(get_db)):
         response = JobStatusResponse.from_orm(job)
         response.has_pdf = has_pdf
         response.has_html = has_html
+        response.is_running = TranslationManager.is_job_running(job.id)
+        response.display_name = TranslationManager.display_title(job.filename)
         result.append(response)
     return result
 
@@ -97,6 +99,8 @@ def start_translation(
         response = JobStatusResponse.from_orm(job)
         response.has_pdf = has_pdf
         response.has_html = has_html
+        response.is_running = TranslationManager.is_job_running(job.id)
+        response.display_name = TranslationManager.display_title(job.filename)
         return response
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -158,6 +162,8 @@ def update_job_settings(
     response = JobStatusResponse.from_orm(job)
     response.has_pdf = has_pdf
     response.has_html = has_html
+    response.is_running = TranslationManager.is_job_running(job.id)
+    response.display_name = TranslationManager.display_title(job.filename)
     return response
 
 
@@ -178,6 +184,8 @@ def pause_translation(job_id: str, db: Session = Depends(get_db)):
         response = JobStatusResponse.from_orm(job)
         response.has_pdf = has_pdf
         response.has_html = has_html
+        response.is_running = TranslationManager.is_job_running(job.id)
+        response.display_name = TranslationManager.display_title(job.filename)
         return response
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -201,6 +209,8 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
     response = JobStatusResponse.from_orm(job)
     response.has_pdf = has_pdf
     response.has_html = has_html
+    response.is_running = TranslationManager.is_job_running(job.id)
+    response.display_name = TranslationManager.display_title(job.filename)
     return response
 
 
@@ -241,7 +251,7 @@ def download_pdf(job_id: str, force: bool = False, db: Session = Depends(get_db)
     pdf_exists = pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size > 0
     
     # Cơ chế tự động hồi phục: Nếu dịch xong 100% nhưng file PDF bị thiếu, rỗng (0kb), hoặc nhận cờ force=True
-    if (force or not pdf_exists or (pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size == 0)) and job.status == "completed":
+    if (force or not pdf_exists or (pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size == 0)) and (job.status == "completed" or (job.progress or 0) >= 100):
         logger.info(f"Phát hiện file PDF bị thiếu, lỗi 0kb hoặc yêu cầu biên dịch lại (force={force}) cho Job {job_id}. Đang tiến hành biên dịch tự động lại...")
         try:
             # Xóa file cũ nếu có để tránh xung đột ghi đè
@@ -296,6 +306,20 @@ def download_html(job_id: str, db: Session = Depends(get_db)):
         media_type="text/html",
         filename=f"dich_{Path(job.filename).stem}.html"
     )
+
+
+@router.delete("/{job_id}")
+def delete_job(job_id: str, db: Session = Depends(get_db)):
+    """
+    Xóa hẳn một cuốn sách cùng bản dịch, glossary và các file liên quan. Không xóa được khi đang dịch.
+    """
+    try:
+        TranslationManager.delete_job(db, job_id)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"deleted": job_id}
 
 
 @router.post("/{job_id}/reset", response_model=JobStatusResponse)
@@ -359,4 +383,6 @@ def reset_job_translation(
     response = JobStatusResponse.from_orm(job)
     response.has_pdf = has_pdf
     response.has_html = has_html
+    response.is_running = TranslationManager.is_job_running(job.id)
+    response.display_name = TranslationManager.display_title(job.filename)
     return response

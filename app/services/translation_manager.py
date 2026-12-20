@@ -4,6 +4,8 @@ from datetime import datetime
 from pathlib import Path
 import logging
 import os
+import re
+import threading
 
 from app.config import settings
 from app.models import TranslationJob, TranslationChunk, GlossaryItem
@@ -16,6 +18,23 @@ from app.database import SessionLocal
 logger = logging.getLogger(__name__)
 
 class TranslationManager:
+    # Các job đang có vòng lặp dịch chạy thật trong tiến trình này (trạng thái 'translating' trong DB có thể là
+    # trạng thái cũ còn sót lại sau khi server khởi động lại)
+    _active_jobs: set = set()
+    _active_lock = threading.Lock()
+
+    @classmethod
+    def is_job_running(cls, job_id: str) -> bool:
+        with cls._active_lock:
+            return job_id in cls._active_jobs
+
+    @staticmethod
+    def display_title(filename: str) -> str:
+        """Tên sách để hiển thị: bỏ đuôi file và tiền tố watermark kiểu '_OceanofPDF.com_'."""
+        stem = Path(filename or "").stem
+        stem = re.sub(r"(?i)_*oceanofpdf\.com_*", " ", stem)
+        return re.sub(r"[\s_]+", " ", stem.replace("-", " ")).strip() or (filename or "")
+
     @staticmethod
     def create_job_from_upload(db: Session, filename: str, file_path: str) -> TranslationJob:
         """
@@ -121,20 +140,59 @@ class TranslationManager:
                 GlossaryRepository.bulk_create(db, job_id, db_items, commit=False)
                 
         # Chuyển trạng thái các chunk bị kẹt ở 'translating' về 'pending' để dịch lại khi resume
+        # (bỏ qua nếu vòng lặp đang chạy: chunk đó đang được dịch thật)
         from app.models import TranslationChunk
-        db.query(TranslationChunk).filter(
-            TranslationChunk.job_id == job_id,
-            TranslationChunk.status == "translating"
-        ).update({"status": "pending"})
+        if not cls.is_job_running(job_id):
+            db.query(TranslationChunk).filter(
+                TranslationChunk.job_id == job_id,
+                TranslationChunk.status == "translating"
+            ).update({"status": "pending"})
 
         # Chuyển trạng thái Job sang đang dịch và kích hoạt Background Task
         JobRepository.update_status(db, job_id, status="translating", error_message="")
         db.commit()
         
-        # Đăng ký luồng dịch chạy nền
-        background_tasks.add_task(cls.execute_translation_loop, job_id)
+        # Đăng ký luồng dịch chạy nền (không mở vòng lặp thứ hai nếu cuốn này đang được dịch)
+        if cls.is_job_running(job_id):
+            logger.info(f"Job {job_id} đang được dịch, chỉ cập nhật cấu hình, không mở thêm vòng lặp.")
+        else:
+            background_tasks.add_task(cls.execute_translation_loop, job_id)
         
         return job
+
+    @classmethod
+    def delete_job(cls, db: Session, job_id: str) -> None:
+        """
+        Xóa hẳn một cuốn sách: bản ghi job, các chunk, glossary, file PDF gốc đã tải lên,
+        file PDF/HTML bản dịch và ảnh minh họa đã trích xuất. Không xóa được khi đang dịch.
+        """
+        job = JobRepository.get_by_id(db, job_id)
+        if not job:
+            raise LookupError("Không tìm thấy Job dịch thuật.")
+        if cls.is_job_running(job_id):
+            raise RuntimeError("Cuốn sách đang được dịch. Hãy tạm dừng trước khi xóa.")
+
+        files = []
+        if job.file_path:
+            files.append(Path(job.file_path))
+        if job.output_pdf_path:
+            files += [Path(job.output_pdf_path), Path(job.output_pdf_path).with_suffix(".html")]
+        image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job_id
+        filename = job.filename
+
+        db.delete(job)  # cascade xóa chunks + glossary
+        db.commit()
+
+        import shutil
+        for f in files:
+            try:
+                if f.exists():
+                    f.unlink()
+            except OSError as e:
+                logger.warning(f"Không xóa được file {f}: {e}")
+        if image_dir.exists():
+            shutil.rmtree(image_dir, ignore_errors=True)
+        logger.info(f"Đã xóa Job {job_id} ({filename}).")
 
     @staticmethod
     def pause_translation_job(db: Session, job_id: str) -> TranslationJob:
@@ -152,6 +210,19 @@ class TranslationManager:
 
     @classmethod
     def execute_translation_loop(cls, job_id: str):
+        with cls._active_lock:
+            if job_id in cls._active_jobs:
+                logger.info(f"Job {job_id} đã có vòng lặp dịch đang chạy, bỏ qua lần gọi trùng.")
+                return
+            cls._active_jobs.add(job_id)
+        try:
+            cls._run_translation_loop(job_id)
+        finally:
+            with cls._active_lock:
+                cls._active_jobs.discard(job_id)
+
+    @classmethod
+    def _run_translation_loop(cls, job_id: str):
         """
         Vòng lặp dịch nền cuốn chiếu.
         Mở và đóng DB session độc lập cho từng chunk để tránh giữ kết nối nhàn rỗi (idle timeout) khi gọi API LLM.
@@ -327,7 +398,7 @@ class TranslationManager:
             
             # Chuẩn hóa tên tiêu đề
             filename_no_ext = Path(job.filename).stem
-            title = filename_no_ext.replace("_", " ").replace("-", " ").title()
+            title = TranslationManager.display_title(job.filename).title()
             author = "Tác giả gốc"
             
             # Đảm bảo hình ảnh được trích xuất (tự hồi phục cho các Job cũ hoặc khi tải lại)
