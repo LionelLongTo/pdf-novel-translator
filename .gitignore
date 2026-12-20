@@ -45,3 +45,4 @@ translated_*.html
 .claude_workspace/
 app/resources/fonts/*-flat.ttf
 runtime_settings.json
+logs/
