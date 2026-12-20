@@ -44,7 +44,24 @@ TONE_STYLES = {
     "detective": "Trinh thám / Kịch tính (ngắn gọn, hồi hộp, câu văn sắc sảo, tập trung vào chi tiết)",
     "modern": "Hiện đại (tự nhiên, gần gũi, đời thường, ngôn ngữ trẻ trung nếu phù hợp)",
     "classic": "Cổ điển (trang trọng, cổ kính, sử dụng từ Hán-Việt phù hợp với bối cảnh lịch sử hoặc giả tưởng kiếm hiệp)",
+    "horror": (
+        "Kinh dị / Giật gân, kiểu Stephen King, Jeremy Bates (u ám, ngột ngạt, căng thẳng tăng dần). "
+        "Câu ngắn, dồn dập ở cảnh hành động và hoảng loạn; câu dài, chậm, ám ảnh khi tả không khí và nỗi sợ len lỏi. "
+        "Tả máu me, xác chết, bạo lực và nỗi đau thể xác trần trụi, cụ thể, đúng mức độ nguyên tác, không giảm nhẹ. "
+        "Giữ giọng độc thoại nội tâm hoảng loạn, những dòng suy nghĩ chen ngang (thường in nghiêng), câu bị cắt cụt, lặp từ có chủ đích. "
+        "Dùng từ tượng thanh, tượng hình gợi cảm giác ghê rợn (rợn gáy, lạnh toát, nhầy nhụa, răng rắc, ken két). "
+        "Lời thoại tự nhiên, đời thường, giữ nguyên tiếng lóng và chửi thề của nhân vật."
+    ),
 }
+
+# Hướng dẫn dịch chửi thề / tục tĩu: áp dụng cho mọi phong cách và mọi provider
+PROFANITY_GUIDE = """Profanity and slurs: keep exactly the same intensity as the original. Never soften, euphemize or drop them (do NOT turn "for fuck's sake" into "làm ơn đi", or "shit" into "trời ơi"). Use natural Vietnamese equivalents of the same strength, e.g.:
+- "fuck" / "fucking" / "for fuck's sake" -> "mẹ kiếp", "địt mẹ", "đụ má", "chó chết", "khốn nạn", "con mẹ nó" (pick what fits the speaker)
+- "shit" -> "chết tiệt", "khốn kiếp", "cứt"
+- "damn" / "goddamn" / "hell" -> "chết tiệt", "quỷ tha ma bắt", "mẹ nó"
+- "bastard" / "son of a bitch" -> "đồ khốn", "thằng chó", "đồ chó đẻ"
+- "bitch" -> "con khốn", "con điếm" (by context)
+Mild original = mild Vietnamese; crude original = crude Vietnamese. Write swear words in full, never masked with asterisks. Match each character's voice (a priest swears differently from a biker)."""
 
 class TranslatorService:
     def __init__(self):
@@ -698,6 +715,7 @@ Introductory Text:
 Your translations must be smooth, natural, and respect Vietnamese grammar and idiom while keeping the original author's voice and formatting.
 Avoid rigid word-for-word translation. Instead, adapt pronouns ("he", "she", "they") dynamically depending on characters' relationships and ages (e.g., "anh ấy", "cô ấy", "hắn", "nàng", "ông", "bà", "y").
 The source is a published work of fiction (it may be horror or thriller with violence, gore, profanity or other mature themes). Translate it faithfully and completely: do not censor, soften, summarize, skip passages or add commentary.
+{PROFANITY_GUIDE}
 
 Follow these guidelines strictly:
 1. Target Tone/Style: {style_desc}

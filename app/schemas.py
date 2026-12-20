@@ -19,7 +19,7 @@ class GlossaryItemResponse(GlossaryItemBase):
         from_attributes = True
 
 class JobSettingsUpdate(BaseModel):
-    tone_style: Optional[str] = Field("literary", description="Văn phong dịch: literary, detective, modern, classic")
+    tone_style: Optional[str] = Field("literary", description="Văn phong dịch: literary, detective, modern, classic, horror")
     custom_instructions: Optional[str] = Field("", description="Hướng dẫn xưng hô bổ sung từ người dùng")
     translator_provider: Optional[str] = Field("openrouter", description="Nhà cung cấp dịch: openrouter, google, alibaba, antigravity, claude")
     translator_model: Optional[str] = Field("deepseek-v4-pro", description="Model dịch thuật")

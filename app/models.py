@@ -45,7 +45,7 @@ class TranslationJob(Base):
     current_page = Column(Integer, default=0)
     
     running_summary = Column(Text, default="")
-    tone_style = Column(String(100), default="literary") # literary (văn học), detective (trinh thám), modern (hiện đại), classic (cổ điển), custom
+    tone_style = Column(String(100), default="literary") # literary (văn học), detective (trinh thám), modern (hiện đại), classic (cổ điển), horror (kinh dị), custom
     custom_instructions = Column(Text, default="") # các lưu ý khác từ người dùng
     translator_provider = Column(String(50), default="openrouter") # openrouter, google, alibaba, antigravity, claude
     translator_model = Column(String(100), default="deepseek-v4-pro")
