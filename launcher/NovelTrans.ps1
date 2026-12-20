@@ -78,6 +78,9 @@ try {
     } else {
         Write-Step 'Đang khởi động backend (cổng 8000)...'
         $env:PYTHONIOENCODING = 'utf-8'
+        # Tắt chế độ tự khởi động lại khi sửa code: trên Windows uvicorn khởi động lại bằng cách gửi Ctrl+C
+        # cho cả cửa sổ dòng lệnh, sẽ tắt luôn frontend và chính script này.
+        $env:DEBUG = 'False'
         $backend = Start-Process -FilePath 'python' -ArgumentList 'main.py' -WorkingDirectory $Root `
             -NoNewWindow -PassThru -RedirectStandardOutput $beOut -RedirectStandardError $beErr
     }
