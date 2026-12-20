@@ -43,3 +43,4 @@ translated_*.html
 *.swp
 .agy_workspace/
 .claude_workspace/
+app/resources/fonts/*-flat.ttf
