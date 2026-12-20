@@ -46,3 +46,5 @@ translated_*.html
 app/resources/fonts/*-flat.ttf
 runtime_settings.json
 logs/
+tts_cache/
+.venv-tts-gpu/

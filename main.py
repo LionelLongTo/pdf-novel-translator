@@ -5,7 +5,7 @@ import logging
 
 from app.database import engine, Base
 from app.config import settings
-from app.handlers import translate_router, glossary_router, queue_router
+from app.handlers import translate_router, glossary_router, queue_router, tts_router
 
 # Cấu hình logging
 logging.basicConfig(
@@ -71,6 +71,14 @@ app.add_middleware(
 app.include_router(translate_router, prefix="/api")
 app.include_router(glossary_router, prefix="/api")
 app.include_router(queue_router, prefix="/api")
+app.include_router(tts_router, prefix="/api")
+
+
+@app.on_event("shutdown")
+def stop_tts_worker():
+    """Tắt tiến trình đọc giọng VieNeu khi server dừng."""
+    from app.services import tts_service
+    tts_service.shutdown()
 
 
 @app.on_event("startup")
