@@ -42,6 +42,15 @@ class ReadingPositionUpdate(BaseModel):
     index: int = Field(..., ge=0, le=1_000_000, description="Đoạn đang đọc (thứ tự trong nội dung chế độ đọc)")
     percent: int = Field(0, ge=0, le=100)
 
+class BookDetailsUpdate(BaseModel):
+    title: str = Field("", max_length=255, description="Tên sách hiển thị (bỏ trống = tự nhận từ file gốc)")
+    author: str = Field("", max_length=255, description="Tác giả (bỏ trống = tự nhận từ file gốc)")
+
+class SpineColors(BaseModel):
+    bg: str
+    fg: str
+    accent: str
+
 class JobStatusResponse(BaseModel):
     id: str
     filename: str
@@ -66,6 +75,11 @@ class JobStatusResponse(BaseModel):
     # True khi vòng lặp dịch đang chạy thật (status 'translating' mà False = bị gián đoạn)
     is_running: bool = False
     display_name: str = ""
+    author: Optional[str] = ""
+    cover_ratio: Optional[float] = None  # rộng / cao của ảnh bìa; None = sách không có bìa
+    spine: Optional[SpineColors] = None  # màu gáy sách trên kệ; None = đang chuẩn bị
+    read_percent: Optional[int] = None  # đã đọc tới đâu; None = chưa đọc
+    last_read_at: Optional[datetime] = None
     queue_position: Optional[int] = None  # vị trí trong hàng đợi (1 = sắp chạy)
     eta_seconds: Optional[int] = None  # thời gian dịch còn lại ước tính theo tốc độ thực tế
     sec_per_page: Optional[float] = None  # tốc độ dùng để ước tính (giây/trang)

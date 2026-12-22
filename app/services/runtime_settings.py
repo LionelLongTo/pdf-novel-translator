@@ -4,6 +4,7 @@ Cài đặt lúc chạy được lưu ra file JSON (không cần database):
 - provider_speed: tốc độ dịch đo được của từng provider/model (giây cho mỗi trang),
   dùng để ước tính thời gian còn lại.
 - phone_enabled, phone_key: trang đọc trên điện thoại có bật không và mã truy cập của nó.
+- shelf: cách xếp tủ sách, [{id, name, books: [mã sách]}] từ tầng trên xuống.
 """
 import json
 import logging

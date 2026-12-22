@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.database import engine, Base
 from app.config import settings
-from app.handlers import translate_router, glossary_router, queue_router, tts_router, phone_router
+from app.handlers import translate_router, glossary_router, queue_router, tts_router, phone_router, shelf_router
 
 # Cấu hình logging
 logging.basicConfig(
@@ -33,6 +33,8 @@ ADDED_COLUMNS = {
     "translator_model": "VARCHAR(100) DEFAULT 'deepseek-v4-pro'",
     "source_language": "VARCHAR(10) DEFAULT 'en'",
     "queued_at": "TIMESTAMP NULL",
+    "title": "VARCHAR(255) NULL",
+    "author": "VARCHAR(255) NULL",
 }
 
 
@@ -104,6 +106,7 @@ app.include_router(glossary_router, prefix="/api")
 app.include_router(queue_router, prefix="/api")
 app.include_router(tts_router, prefix="/api")
 app.include_router(phone_router, prefix="/api")
+app.include_router(shelf_router, prefix="/api")
 
 
 @app.on_event("shutdown")

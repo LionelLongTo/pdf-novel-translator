@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Optional
 import logging
 import os
-import re
 import threading
 import time
 
@@ -17,10 +16,12 @@ from app.services.translator_service import TranslatorService, NonRetryableTrans
 from app.services.html_generator_service import HTMLGeneratorService
 from app.services.epub_generator_service import EpubGeneratorService
 from app.database import SessionLocal
-from app.services import runtime_settings
+from app.services import book_info, runtime_settings
 from app.services.languages import detect_language
 
 logger = logging.getLogger(__name__)
+
+UNKNOWN_AUTHOR = "Tác giả gốc"  # in ở trang bìa bản dịch khi không biết tên tác giả
 
 class TranslationManager:
     # Các job đang có vòng lặp dịch chạy thật trong tiến trình này (trạng thái 'translating' trong DB có thể là
@@ -115,13 +116,6 @@ class TranslationManager:
     def is_job_running(cls, job_id: str) -> bool:
         with cls._active_lock:
             return job_id in cls._active_jobs
-
-    @staticmethod
-    def display_title(filename: str) -> str:
-        """Tên sách để hiển thị: bỏ đuôi file và tiền tố watermark kiểu '_OceanofPDF.com_'."""
-        stem = Path(filename or "").stem
-        stem = re.sub(r"(?i)_*oceanofpdf\.com_*", " ", stem)
-        return re.sub(r"[\s_]+", " ", stem.replace("-", " ")).strip() or (filename or "")
 
     @staticmethod
     def create_job_from_upload(db: Session, filename: str, file_path: str) -> TranslationJob:
@@ -304,6 +298,7 @@ class TranslationManager:
                 logger.warning(f"Không xóa được file {f}: {e}")
         if image_dir.exists():
             shutil.rmtree(image_dir, ignore_errors=True)
+        book_info.forget(job_id)
         logger.info(f"Đã xóa Job {job_id} ({filename}).")
 
     @staticmethod
@@ -526,17 +521,6 @@ class TranslationManager:
     def epub_output_path(job_id: str) -> Path:
         return settings.OUTPUT_DIR / f"translated_{job_id}.epub"
 
-    @staticmethod
-    def book_author(job: TranslationJob) -> str:
-        """Tên tác giả ghi trong file EPUB gốc; PDF thường không có thông tin này."""
-        if is_epub(job.file_path):
-            try:
-                from app.services.epub_service import load_epub
-                return load_epub(job.file_path).author or "Tác giả gốc"
-            except Exception as e:
-                logger.warning(f"Không đọc được tên tác giả từ EPUB gốc: {e}")
-        return "Tác giả gốc"
-
     @classmethod
     def export_epub(cls, db: Session, job: TranslationJob) -> Path:
         """Dựng file EPUB từ bản dịch trong DB. Chỉ mất khoảng một giây nên luôn dựng mới khi người dùng tải."""
@@ -555,7 +539,7 @@ class TranslationManager:
             logger.warning(f"Không lấy được ảnh từ sách gốc cho Job {job.id}: {e}")
         path = cls.epub_output_path(job.id)
         EpubGeneratorService.generate(
-            cls.display_title(job.filename).title(), cls.book_author(job), text, str(path),
+            book_info.book_title(job), book_info.book_author(job) or UNKNOWN_AUTHOR, text, str(path),
             job_id=job.id, structured=is_epub(job.file_path), cover=cover,
             cover_is_first_page=cover_is_first_page,
         )
@@ -594,10 +578,8 @@ class TranslationManager:
             full_translation_parts = [c.translated_text for c in chunks if c.translated_text]
             full_translation = "\n\n".join(full_translation_parts)
             
-            # Chuẩn hóa tên tiêu đề
-            filename_no_ext = Path(job.filename).stem
-            title = TranslationManager.display_title(job.filename).title()
-            author = TranslationManager.book_author(job)
+            title = book_info.book_title(job)
+            author = book_info.book_author(job) or UNKNOWN_AUTHOR
             
             # Đảm bảo hình ảnh được trích xuất (tự hồi phục cho các Job cũ hoặc khi tải lại)
             image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job.id

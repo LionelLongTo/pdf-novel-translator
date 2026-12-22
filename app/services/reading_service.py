@@ -6,9 +6,9 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models import ReadingPosition, TranslationChunk, TranslationJob
+from app.services.book_info import book_title
 from app.services.book_source import is_epub
 from app.services.html_generator_service import HTMLGeneratorService
-from app.services.translation_manager import TranslationManager
 
 
 class ReadingService:
@@ -29,7 +29,7 @@ class ReadingService:
         )
         return {
             "job_id": job.id,
-            "title": TranslationManager.display_title(job.filename),
+            "title": book_title(job),
             "translated_chunks": len(done),
             "total_chunks": len(chunks),
             "blocks": [{"type": kind, "text": value} for kind, value, _ in blocks if kind != "img"],
@@ -47,7 +47,7 @@ class ReadingService:
         jobs.sort(key=lambda j: positions[j.id].updated_at if j.id in positions else datetime.min, reverse=True)
         return [{
             "id": j.id,
-            "title": TranslationManager.display_title(j.filename),
+            "title": book_title(j),
             "finished": cls.is_finished(j),
             "translated_percent": round(j.progress or 0),
             "read_percent": positions[j.id].percent if j.id in positions else None,

@@ -2,6 +2,8 @@
 CREATE TABLE IF NOT EXISTS translation_jobs (
     id VARCHAR(36) PRIMARY KEY,
     filename VARCHAR(255) NOT NULL,
+    title VARCHAR(255),
+    author VARCHAR(255),
     file_path VARCHAR(512) NOT NULL,
     output_pdf_path VARCHAR(512),
     total_pages INTEGER DEFAULT 0,
