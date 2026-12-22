@@ -31,6 +31,9 @@ translated_*.html
 
 # Database files
 *.db
+*.db-shm
+*.db-wal
+*.db.partial
 *.sqlite3
 
 # IDE / Editor settings
@@ -43,3 +46,8 @@ translated_*.html
 *.swp
 .agy_workspace/
 .claude_workspace/
+app/resources/fonts/*-flat.ttf
+runtime_settings.json
+logs/
+tts_cache/
+.venv-tts-gpu/

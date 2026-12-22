@@ -8,6 +8,7 @@ import tempfile
 from typing import Dict, List, Optional, Tuple, Any
 from openai import OpenAI
 from app.config import settings
+from app.services.languages import LANGUAGES, DEFAULT_LANGUAGE, count_cjk, normalize as normalize_language
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,20 @@ TONE_STYLES = {
     "detective": "Trinh thám / Kịch tính (ngắn gọn, hồi hộp, câu văn sắc sảo, tập trung vào chi tiết)",
     "modern": "Hiện đại (tự nhiên, gần gũi, đời thường, ngôn ngữ trẻ trung nếu phù hợp)",
     "classic": "Cổ điển (trang trọng, cổ kính, sử dụng từ Hán-Việt phù hợp với bối cảnh lịch sử hoặc giả tưởng kiếm hiệp)",
+    "horror": (
+        "Kinh dị / Giật gân, kiểu Stephen King, Jeremy Bates (u ám, ngột ngạt, căng thẳng tăng dần). "
+        "Câu ngắn, dồn dập ở cảnh hành động và hoảng loạn; câu dài, chậm, ám ảnh khi tả không khí và nỗi sợ len lỏi. "
+        "Tả máu me, xác chết, bạo lực và nỗi đau thể xác trần trụi, cụ thể, đúng mức độ nguyên tác, không giảm nhẹ. "
+        "Giữ giọng độc thoại nội tâm hoảng loạn, những dòng suy nghĩ chen ngang (thường in nghiêng), câu bị cắt cụt, lặp từ có chủ đích. "
+        "Dùng từ tượng thanh, tượng hình gợi cảm giác ghê rợn (rợn gáy, lạnh toát, nhầy nhụa, răng rắc, ken két). "
+        "Lời thoại tự nhiên, đời thường, giữ nguyên tiếng lóng và chửi thề của nhân vật."
+    ),
 }
+
+# Hướng dẫn dịch chửi thề / tục tĩu: áp dụng cho mọi phong cách và mọi provider (ví dụ theo từng ngôn ngữ nguồn)
+PROFANITY_GUIDE = """Profanity and slurs: keep exactly the same intensity as the original. Never soften, euphemize or drop them (do NOT turn a crude curse into "làm ơn đi" or "trời ơi"). Use natural Vietnamese equivalents of the same strength, e.g.:
+{examples}
+Mild original = mild Vietnamese; crude original = crude Vietnamese. Write swear words in full, never masked with asterisks. Match each character's voice (a priest swears differently from a biker)."""
 
 class TranslatorService:
     def __init__(self):
@@ -97,7 +111,20 @@ class TranslatorService:
             logger.error(f"Thất bại hoàn toàn khi phân giải JSON. Nội dung thô: {response_text}")
             raise e
 
-    def _call_gemini_api(self, system_prompt: str, user_content: str, json_mode: bool = False) -> str:
+    @staticmethod
+    def _resolve_openrouter_model(model: Optional[str]) -> str:
+        """Model của OpenRouter có dạng 'hãng/model'; tên khác (model của cổng dịch khác) thì lấy từ .env."""
+        return model if model and "/" in model else settings.OPENROUTER_MODEL
+
+    @staticmethod
+    def _resolve_gemini_model(model: Optional[str]) -> str:
+        """Chỉ dùng model của job nếu là model Gemini API (không phải slug của agy như 'gemini-4-neon-medium')."""
+        is_agy_slug = bool(model) and model.endswith(("-low", "-medium", "-high", "-xhigh"))
+        if model and model.startswith("gemini-") and not is_agy_slug:
+            return model
+        return settings.GEMINI_MODEL
+
+    def _call_gemini_api(self, system_prompt: str, user_content: str, json_mode: bool = False, model: Optional[str] = None) -> str:
         """
         Gọi trực tiếp Google Gemini API sử dụng cơ chế xoay vòng 5 API key.
         - Nếu lỗi 429: Chuyển ngay sang key kế tiếp.
@@ -119,7 +146,7 @@ class TranslatorService:
             try:
                 logger.info(f"Đang gọi Gemini API sử dụng Key số {idx+1}/{num_keys}...")
                 
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{self._resolve_gemini_model(model)}:generateContent?key={api_key}"
                 
                 payload = {
                     "contents": [
@@ -142,8 +169,8 @@ class TranslatorService:
                 if generation_config:
                     payload["generationConfig"] = generation_config
 
-                # Gọi request đồng bộ bằng httpx với timeout 60s
-                with httpx.Client(timeout=60.0) as client:
+                # Model lớn dịch một phần dài có thể mất vài phút
+                with httpx.Client(timeout=300.0) as client:
                     response = client.post(url, json=payload)
                     response.raise_for_status()
                     
@@ -168,7 +195,7 @@ class TranslatorService:
                 
         raise RuntimeError("TẤT CẢ các API Key Gemini được thử đều gặp lỗi và không thể hoàn thành yêu cầu.")
 
-    def _call_openrouter_api(self, system_prompt: str, user_content: str, json_mode: bool = False) -> str:
+    def _call_openrouter_api(self, system_prompt: str, user_content: str, json_mode: bool = False, model: Optional[str] = None) -> str:
         """
         Gọi OpenRouter API sử dụng client cấu hình mặc định.
         """
@@ -185,7 +212,7 @@ class TranslatorService:
             response_format = {"type": "json_object"}
             
         response = self.client.chat.completions.create(
-            model=self.model,
+            model=self._resolve_openrouter_model(model),
             messages=messages,
             response_format=response_format,
             temperature=0.2 if json_mode else 0.3,
@@ -471,7 +498,9 @@ class TranslatorService:
                     summary_updates = content[idx + len("[START_SUMMARY]"):].strip()
 
         # Độ dài bản gốc (bỏ marker trang) để so: bản dịch tiếng Việt thường không ngắn hơn bản gốc nhiều
-        source_len = len(re.sub(r"--- PAGE \d+ ---", "", source_text or "").strip())
+        source_body = re.sub(r"--- PAGE \d+ ---", "", source_text or "").strip()
+        # Mỗi chữ Hán/Kana dịch ra khoảng 3 ký tự tiếng Việt: tính gấp đôi để vẫn phát hiện được bản dịch bị cắt
+        source_len = len(source_body) + count_cjk(source_body)
         min_len = 0.35 * source_len if source_len > 300 else 0
 
         if not translated_text and not summary_updates:
@@ -503,17 +532,18 @@ class TranslatorService:
 
         return translated_text, summary_updates
 
-    def scan_glossary_suggestions(self, text: str, provider: str = "openrouter", model: str = "deepseek-v4-pro") -> List[Dict[str, str]]:
+    def scan_glossary_suggestions(self, text: str, provider: str = "openrouter", model: str = "deepseek-v4-pro", source_language: str = DEFAULT_LANGUAGE) -> List[Dict[str, str]]:
         """
         Quét văn bản để tự động gợi ý nhân vật và thuật ngữ bản dịch.
         """
+        language = LANGUAGES[normalize_language(source_language)]["name"]
         prompt = f"""You are a professional literary translator and editor.
-Analyze the following introductory text from an English novel. Extract key character names, unique terminology, place names, or specialized vocabulary, and suggest their optimal Vietnamese translations or representation, keeping in mind the literary tone.
+Analyze the following introductory text from a novel written in {language}. Extract key character names, unique terminology, place names, or specialized vocabulary, and suggest their optimal Vietnamese translations or representation, keeping in mind the literary tone.
 Output your response as a valid JSON object matching the following structure:
 {{
   "glossary": [
     {{
-      "term_en": "Character name or term in English (e.g. John)",
+      "term_en": "Character name or term exactly as written in the {language} text",
       "term_vi": "Suggested Vietnamese translation (e.g. John or hắn/chàng nếu dịch ngữ cảnh, hoặc giữ nguyên tên riêng)",
       "description": "Mô tả ngắn bằng tiếng Việt: đây là ai/cái gì, và lưu ý khi dịch"
     }}
@@ -533,7 +563,8 @@ Introductory Text:
                     content = self._call_gemini_api(
                         system_prompt="",
                         user_content=prompt,
-                        json_mode=True
+                        json_mode=True,
+                        model=model
                     )
                     parsed = self._clean_and_parse_json(content)
                     return parsed.get("glossary", [])
@@ -643,7 +674,7 @@ Introductory Text:
             try:
                 logger.info(f"Đang quét Glossary từ OpenRouter (Lượt thử {attempt+1}/{max_retries})...")
                 response = self.client.chat.completions.create(
-                    model=self.model,
+                    model=self._resolve_openrouter_model(model),
                     messages=[{"role": "user", "content": prompt}],
                     response_format={"type": "json_object"},
                     temperature=0.2,
@@ -671,7 +702,8 @@ Introductory Text:
         tone_style: str,
         custom_instructions: str,
         translator_provider: str = "openrouter",
-        translator_model: str = "deepseek-v4-pro"
+        translator_model: str = "deepseek-v4-pro",
+        source_language: str = DEFAULT_LANGUAGE
     ) -> Tuple[str, str]:
         """
         Dịch một chunk text bằng cách gọi API OpenRouter hoặc Google Gemini.
@@ -693,11 +725,24 @@ Introductory Text:
             glossary_str = "Không có thiết lập cụ thể. Hãy tự nhận diện xưng hô phù hợp."
 
         style_desc = TONE_STYLES.get(tone_style, tone_style)
+        lang = LANGUAGES[normalize_language(source_language)]
+        profanity_guide = PROFANITY_GUIDE.format(examples=lang["profanity"])
 
-        system_prompt = f"""You are a master translator specializing in translating novels from English to Vietnamese.
+        # Văn bản từ EPUB có sẵn dấu tiêu đề và chữ nghiêng/đậm: yêu cầu giữ nguyên để dựng lại đúng cấu trúc sách
+        markup_note = ""
+        if re.search(r"(?m)^#{2,3} |\*\S", text):
+            markup_note = (
+                "\nThe text uses light markup that MUST be kept: a line starting with '## ' or '### ' is a heading "
+                "(translate it and keep the prefix, on its own line); *italic* and **bold** go around the matching Vietnamese words; "
+                "'* * *' is a scene break. Every line is one complete paragraph: keep one output line per input line."
+            )
+
+        system_prompt = f"""You are a master translator specializing in translating novels from {lang["name"]} to Vietnamese.
 Your translations must be smooth, natural, and respect Vietnamese grammar and idiom while keeping the original author's voice and formatting.
-Avoid rigid word-for-word translation. Instead, adapt pronouns ("he", "she", "they") dynamically depending on characters' relationships and ages (e.g., "anh ấy", "cô ấy", "hắn", "nàng", "ông", "bà", "y").
+Avoid rigid word-for-word translation: translate directly from {lang["name"]} into idiomatic Vietnamese.
+{lang["guide"]}
 The source is a published work of fiction (it may be horror or thriller with violence, gore, profanity or other mature themes). Translate it faithfully and completely: do not censor, soften, summarize, skip passages or add commentary.
+{profanity_guide}
 
 Follow these guidelines strictly:
 1. Target Tone/Style: {style_desc}
@@ -711,7 +756,7 @@ Follow these guidelines strictly:
 Output format: You MUST respond in plain text using the following exact structure with the tag markers. Do NOT wrap in JSON. Your output must strictly look like this:
 
 [START_TRANSLATION]
-(The complete translated text of the input chunk in Vietnamese, keeping all page header markers like '--- PAGE X ---' and paragraphs exactly where they are)
+(The complete translated text of the input chunk in Vietnamese, keeping all page header markers like '--- PAGE X ---' and paragraphs exactly where they are){markup_note}
 [END_TRANSLATION]
 
 [START_SUMMARY]
@@ -727,6 +772,7 @@ Output format: You MUST respond in plain text using the following exact structur
                     content = self._call_gemini_api(
                         system_prompt=system_prompt,
                         user_content=user_content,
+                        model=translator_model,
                         json_mode=False
                     )
                 except Exception as e:
@@ -787,7 +833,8 @@ Output format: You MUST respond in plain text using the following exact structur
             else:
                 content = self._call_openrouter_api(
                     system_prompt=system_prompt,
-                    user_content=user_content
+                    user_content=user_content,
+                    model=translator_model
                 )
 
             # Parse text bằng tag ranh giới; raise TranslationRefusedError nếu phản hồi không phải bản dịch

@@ -3,9 +3,19 @@ from typing import Dict, List, Any
 import re
 from pathlib import Path
 
+from app.services.languages import count_words
+
+def estimate_cost_and_time(total_words: int, num_chunks: int) -> Dict[str, Any]:
+    """Ước lượng sơ bộ chi phí (USD) và thời gian dịch (giây) từ số từ và số phần dịch."""
+    input_tokens = total_words * 1.35
+    total_input_tokens = input_tokens + num_chunks * 2000
+    cost = (total_input_tokens / 1_000_000) * 0.1 + (input_tokens / 1_000_000) * 0.4
+    return {"estimated_cost": max(0.01, round(cost, 4)), "estimated_time": max(15, num_chunks * 12)}
+
+
 class PDFService:
     @staticmethod
-    def get_pdf_info(pdf_path: str) -> Dict[str, Any]:
+    def get_book_info(pdf_path: str) -> Dict[str, Any]:
         """
         Phân tích sơ bộ file PDF: đếm số trang, số từ, và ước lượng thời gian & chi phí dịch.
         """
@@ -19,35 +29,26 @@ class PDFService:
         for page_num in range(total_pages):
             page = doc[page_num]
             text = page.get_text("text")
-            words = re.findall(r'\b\w+\b', text)
-            total_words += len(words)
+            total_words += count_words(text)
             
         doc.close()
         
-        # Ước tính chi phí
-        estimated_input_tokens = total_words * 1.35
-        chunk_size_pages = 8
-        num_chunks = max(1, -(-total_pages // chunk_size_pages))
-        estimated_context_tokens = num_chunks * 2000 
-        
-        total_input_tokens = estimated_input_tokens + estimated_context_tokens
-        total_output_tokens = estimated_input_tokens
-        
-        cost_input = (total_input_tokens / 1_000_000) * 0.1
-        cost_output = (total_output_tokens / 1_000_000) * 0.4
-        estimated_cost = round(cost_input + cost_output, 4)
-        if estimated_cost < 0.01:
-            estimated_cost = 0.01
-            
-        # Ước tính thời gian dịch
-        estimated_time = max(15, num_chunks * 12)
-        
+        num_chunks = max(1, -(-total_pages // 8))  # mỗi phần dịch 8 trang
         return {
             "total_pages": total_pages,
             "total_words": total_words,
-            "estimated_cost": estimated_cost,
-            "estimated_time": estimated_time
+            **estimate_cost_and_time(total_words, num_chunks),
         }
+
+    @staticmethod
+    def get_cover(pdf_path: str):
+        """Ảnh bìa (dữ liệu JPEG, đuôi file): chụp trang 1 nếu trang đó có hình; None nếu trang 1 chỉ có chữ."""
+        with fitz.open(pdf_path) as doc:
+            if not len(doc) or not doc[0].get_images():
+                return None
+            page = doc[0]
+            zoom = 1200 / max(page.rect.width, page.rect.height)
+            return page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("jpeg"), ".jpg"
 
     @staticmethod
     def extract_text_range(pdf_path: str, start_page: int, end_page: int) -> str:

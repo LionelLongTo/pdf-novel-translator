@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 from app.repositories import JobRepository, GlossaryRepository
-from app.services.pdf_service import PDFService
+from app.services.book_source import source_service
 from app.services.translator_service import TranslatorService
 from app.models import GlossaryItem
 from typing import List
@@ -20,16 +20,20 @@ class GlossaryManager:
         if scan_end_page == 0:
             raise ValueError("Tài liệu không có nội dung trang.")
             
-        # Cập nhật trạng thái sang đang quét
-        JobRepository.update_status(db, job_id, status="scanning")
+        # Chỉ đổi trạng thái sách khi sách chưa bắt đầu dịch; sách đã dịch xong / tạm dừng / dở dang giữ nguyên trạng thái
+        track_status = job.status in ("pending", "scanning", "scanned", "failed") and not job.progress
+        if track_status:
+            JobRepository.update_status(db, job_id, status="scanning")
         
         try:
             # 1. Trích xuất văn bản đầu sách
-            text = PDFService.extract_text_range(job.file_path, 1, scan_end_page)
+            text = source_service(job.file_path).extract_text_range(job.file_path, 1, scan_end_page)
             
             # 2. Gọi API để lấy gợi ý thuật ngữ dưới dạng JSON
             translator = TranslatorService()
-            suggestions_raw = translator.scan_glossary_suggestions(text, provider=job.translator_provider)
+            suggestions_raw = translator.scan_glossary_suggestions(
+                text, provider=job.translator_provider, model=job.translator_model, source_language=job.source_language
+            )
             
             # 3. Dọn dẹp các gợi ý tự động cũ nếu có
             GlossaryRepository.clear_by_job(db, job_id, is_auto_suggested_only=True)
@@ -49,10 +53,12 @@ class GlossaryManager:
             GlossaryRepository.bulk_create(db, job_id, db_items, commit=True)
             
             # Cập nhật trạng thái hoàn thành quét
-            JobRepository.update_status(db, job_id, status="scanned")
+            if track_status:
+                JobRepository.update_status(db, job_id, status="scanned")
             
             return db_items
             
         except Exception as e:
-            JobRepository.update_status(db, job_id, status="failed", error_message=f"Lỗi quét thuật ngữ: {str(e)}")
+            if track_status:
+                JobRepository.update_status(db, job_id, status="failed", error_message=f"Lỗi quét thuật ngữ: {str(e)}")
             raise e

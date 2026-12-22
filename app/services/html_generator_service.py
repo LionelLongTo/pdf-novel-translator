@@ -1,3 +1,4 @@
+import collections
 import html
 import re
 import logging
@@ -10,31 +11,22 @@ logger = logging.getLogger(__name__)
 
 class HTMLGeneratorService:
     @staticmethod
-    def _get_page_images_html(job_id: str, page_num: str) -> str:
+    def page_image_files(job_id: str, page_num: str) -> list:
+        """Các file ảnh của một trang (page_{page_num}_{thứ tự}.ext), xếp theo số thứ tự."""
         if not job_id:
-            return ""
-            
-        # Thư mục chứa hình ảnh của Job
+            return []
         image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job_id
         if not image_dir.exists():
-            return ""
-            
-        # Tìm tất cả file ảnh của trang này: page_{page_num}_*.ext
-        images = []
-        for file in image_dir.glob(f"page_{page_num}_*.*"):
-            if file.suffix.lower() in ['.png', '.jpg', '.jpeg', '.gif']:
-                # Đường dẫn tương đối từ workspace root, link_callback sẽ phân tích thành đường dẫn tuyệt đối
-                relative_path = f"app/resources/images/{job_id}/{file.name}"
-                images.append(relative_path)
-                
-        if not images:
-            return ""
-            
-        # Sắp xếp các ảnh theo số thứ tự
-        images.sort()
-        
+            return []
+        files = [f for f in image_dir.glob(f"page_{page_num}_*.*") if f.suffix.lower() in ('.png', '.jpg', '.jpeg', '.gif')]
+        return sorted(files, key=lambda f: (int(re.sub(r"\D", "", f.stem.rsplit("_", 1)[-1]) or 0), f.name))
+
+    @classmethod
+    def _get_page_images_html(cls, job_id: str, page_num: str) -> str:
         images_html = []
-        for img_path in images:
+        for file in cls.page_image_files(job_id, page_num):
+            # Đường dẫn tương đối từ workspace root, link_callback sẽ phân tích thành đường dẫn tuyệt đối
+            img_path = f"app/resources/images/{job_id}/{file.name}"
             images_html.append(
                 f'<div class="image-wrapper" style="text-align: center; margin: 1.5em 0; page-break-inside: avoid;">'
                 f'<img src="{img_path}" style="max-width: 100%; max-height: 8cm; display: block; margin: 0 auto;"/>'
@@ -57,16 +49,17 @@ class HTMLGeneratorService:
         return text
 
     @classmethod
-    def _text_to_html_paragraphs(cls, text: str, job_id: str = None) -> str:
+    def build_blocks(cls, text: str, structured: bool = False) -> list:
         """
-        Dựng HTML từ bản dịch có marker '--- PAGE X ---'.
-        - Mỗi dòng là một đoạn văn (AI trả về mỗi đoạn một dòng).
-        - Câu bị cắt ngang ở ranh giới trang của PDF gốc (hoặc bị xuống dòng cứng) được nối lại thành một đoạn.
-        - Dòng 'CHƯƠNG ...' thành tiêu đề chương; dòng ngắn ngay sau (vd. '246') được gộp vào tiêu đề.
-        - Ảnh minh họa của trang được chèn sau đoạn văn cuối cùng của trang đó.
+        Dựng cấu trúc sách từ bản dịch có marker '--- PAGE X ---'. Trả về danh sách (kind, value, _):
+        kind là 'h' (tiêu đề chương), 'p' (đoạn văn), 'sec' (số đoạn), 'brk' (chuyển cảnh),
+        'toc' (dòng mục lục) hoặc 'img' (ảnh của trang value). Dùng chung cho PDF/HTML/EPUB và chế độ đọc truyện.
+        structured=True cho sách gốc EPUB: mỗi dòng đã là một đoạn trọn vẹn, tiêu đề có tiền tố '## ' / '### '.
         """
         if not text:
-            return ""
+            return []
+        if structured:
+            return cls._build_structured_blocks(text)
 
         # 1. Tách thành chuỗi dòng kèm số trang
         lines = []  # (page_num, line)
@@ -81,6 +74,32 @@ class HTMLGeneratorService:
                 line = raw.strip()
                 if line:
                     lines.append((current_page, line))
+
+        # 1b. Bỏ watermark lặp lại trên nhiều trang (vd. 'OceanofPDF.com') và ghép chữ cái lớn đầu chương bị tách
+        page_count = len({p for p, l in lines if l is not None})
+        counts = collections.Counter(l for _, l in lines if l is not None)
+        watermarks = {
+            l for l, k in counts.items()
+            if len(l) <= 60 and re.search(r"[A-Za-zÀ-ỹ]{3}", l) and k >= max(5, 0.1 * page_count)
+        }
+        if watermarks:
+            logger.info(f"Bỏ dòng watermark lặp lại: {sorted(watermarks)}")
+        lines = [(p, l) for p, l in lines if l is None or l not in watermarks]
+        text_idx = [i for i, (_, l) in enumerate(lines) if l is not None]
+        for pos, i in enumerate(text_idx):
+            letter = lines[i][1]
+            if not re.fullmatch(r"[A-ZÀ-Ỹ]", letter):
+                continue
+            # 'M' / ['2'] / 'inor được thả...' -> 'Minor được thả...'
+            for j in text_idx[pos + 1:pos + 3]:
+                target = lines[j][1]
+                if target and target[0].islower():
+                    lines[j] = (lines[j][0], letter + target)
+                    lines[i] = (lines[i][0], "")
+                    break
+                if not re.fullmatch(r"\d{1,3}\.?", target or ""):
+                    break
+        lines = [(p, l) for p, l in lines if l is None or l]
 
         # 2. Gom dòng thành khối: ("h", text) | ("p", text) | ("img", page)
         blocks = []
@@ -97,7 +116,14 @@ class HTMLGeneratorService:
             p = plain(t)
             return len(p) < 40 and p.upper() == p
 
-        for page, line in lines:
+        def next_line(k):
+            for _, l in lines[k + 1:]:
+                if l is not None:
+                    return l
+            return None
+
+        part_number = None
+        for k, (page, line) in enumerate(lines):
             if line is None:
                 if prev_page is not None and prev_page != page:
                     pending_images.append(prev_page)
@@ -108,6 +134,17 @@ class HTMLGeneratorService:
 
             last = last_text_block()
             is_heading = bool(cls._HEADING_RE.match(plain(line)))
+            is_number = bool(re.fullmatch(r"\d{1,3}", plain(line)))
+            is_scene_break = plain(line) in ("—", "–", "―", "*", "* * *", "***", "#", "§", "~")
+
+            # Số đứng riêng + dòng tên in hoa ngay sau = tiêu đề phần/chương ('1' / 'CHỦ ÂM CỦA ĐỊA NGỤC')
+            if is_number and not part_number:
+                nxt = next_line(k)
+                if nxt and is_title_like(nxt) and not re.fullmatch(r"\d{1,3}\.?", plain(nxt)):
+                    part_number = line
+                    continue
+            if part_number:
+                line, part_number, is_heading, is_number = f"{part_number}\n{line}", None, True, False
 
             # Dòng ngắn ngay sau tiêu đề chương (vd. số '246' trong Thinner) -> gộp vào tiêu đề
             if last and last[0] == "h" and not is_heading and len(plain(line)) <= 30 \
@@ -118,7 +155,8 @@ class HTMLGeneratorService:
                 continue
 
             # Câu chưa kết thúc ở dòng trước -> nối tiếp (kể cả khi vắt qua trang)
-            if last and last[0] == "p" and not is_heading and not is_title_like(last[1]):
+            if last and last[0] == "p" and not (is_heading or is_number or is_scene_break or is_title_like(line)) \
+                    and not is_title_like(last[1]):
                 prev_plain = plain(last[1])
                 first_char = plain(line).lstrip(' “"‘\'(*_')[:1]
                 if not cls._TERMINAL_RE.search(prev_plain) and (len(prev_plain) >= 40 or first_char.islower()):
@@ -129,7 +167,8 @@ class HTMLGeneratorService:
             for img_page in pending_images:
                 blocks.append(("img", img_page, False))
             pending_images = []
-            blocks.append(("h" if is_heading else "p", line, False))
+            kind = "h" if is_heading else "sec" if is_number else "brk" if is_scene_break else "p"
+            blocks.append((kind, line, False))
 
         if prev_page is not None:
             pending_images.append(prev_page)
@@ -148,6 +187,53 @@ class HTMLGeneratorService:
                     blocks[j] = ("toc", blocks[j][1], False)
             run = []
 
+        return blocks
+
+    @classmethod
+    def _build_structured_blocks(cls, text: str) -> list:
+        """build_blocks cho sách gốc EPUB: không cần đoán để nối câu, bỏ watermark hay ghép chữ cái đầu chương."""
+        blocks = []
+        has_marks = bool(re.search(r"(?m)^\s*##\s+\S", text))
+        parts = cls._PAGE_MARK_RE.split(text)
+        page = None
+        for idx, part in enumerate(parts):
+            if idx % 2 == 1:
+                page = part
+                continue
+            for raw in part.split("\n"):
+                line = raw.strip()
+                if not line or re.fullmatch(r"(?i)\W*oceanofpdf\.com\W*", line):
+                    continue
+                mark = re.match(r"(#{1,6})\s+(.+)", line)
+                if mark and len(mark.group(1)) <= 2 or not has_marks and cls._HEADING_RE.match(line.strip("*_ ")):
+                    title = (mark.group(2) if mark else line).strip("*_ ")
+                    # Tên phần / số chương / tên chương nằm liền nhau: gộp thành một tiêu đề
+                    if blocks and blocks[-1][0] == "h":
+                        blocks[-1] = ("h", f"{blocks[-1][1]}\n{title}", False)
+                    else:
+                        blocks.append(("h", title, False))
+                elif mark:
+                    blocks.append(("sec", mark.group(2), False))
+                elif re.fullmatch(r"[*#§~—–―•⁂\s]{1,9}", line):
+                    blocks.append(("brk", line, False))
+                elif re.fullmatch(r"\d{1,3}\.?", line):
+                    blocks.append(("sec", line, False))
+                else:
+                    blocks.append(("p", line, False))
+            if page is not None:
+                blocks.append(("img", page, False))
+        return blocks
+
+    @classmethod
+    def _text_to_html_paragraphs(cls, text: str, job_id: str = None, structured: bool = False) -> str:
+        """
+        Dựng HTML từ bản dịch có marker '--- PAGE X ---' (xem build_blocks): mỗi dòng là một đoạn văn,
+        câu vắt trang được nối lại, có tiêu đề chương, mục lục và ảnh minh họa theo trang.
+        """
+        blocks = cls.build_blocks(text, structured=structured)
+        if not blocks:
+            return ""
+
         # 4. Xuất HTML
         html_output = []
         after_break = True
@@ -162,7 +248,13 @@ class HTMLGeneratorService:
                         html_output.append(images_html)
                         after_break = True
             elif kind == "h":
-                html_output.append(f'<h2 class="chapter-title">{cls._inline_markup(value)}</h2>')
+                html_output.append(f'<h2 class="chapter-title">{cls._inline_markup(value).replace(chr(10), "<br/>")}</h2>')
+                after_break = True
+            elif kind == "sec":
+                html_output.append(f'<p class="section-num">{cls._inline_markup(value)}</p>')
+                after_break = True
+            elif kind == "brk":
+                html_output.append(f'<p class="scene-break">{cls._inline_markup(value)}</p>')
                 after_break = True
             else:
                 class_attr = ' class="first-p"' if after_break else ""
@@ -170,6 +262,68 @@ class HTMLGeneratorService:
                 after_break = False
 
         return "\n".join(html_output)
+
+    @staticmethod
+    def _flatten_font(src: Path) -> Path:
+        """
+        Tạo bản sao 'phẳng' của font: mọi chữ ghép (chữ gốc + dấu, vd. 'ở' = 'ơ' + dấu hỏi) được đổi thành
+        một hình vẽ liền, và bỏ toàn bộ hinting. Một số trình xem PDF vẽ sai chữ ghép / hinting của font
+        nhúng nên làm mất dấu tiếng Việt; font phẳng thì trình xem nào cũng vẽ đúng.
+        Bản phẳng được lưu ở app/resources/fonts/<tên>-flat.ttf và dùng lại cho các lần sau.
+        """
+        font_dir = Path(__file__).resolve().parent.parent / "resources" / "fonts"
+        dest = font_dir / f"{src.stem}-flat.ttf"
+        try:
+            if dest.exists() and dest.stat().st_mtime >= src.stat().st_mtime:
+                return dest
+            from array import array
+            from fontTools.ttLib import TTFont as FTFont
+            from fontTools.ttLib.tables import ttProgram
+            from fontTools.ttLib.tables._g_l_y_f import Glyph
+
+            font = FTFont(str(src))
+            if "glyf" not in font:
+                return src
+            glyf = font["glyf"]
+            empty = ttProgram.Program()
+            empty.fromBytecode(b"")
+            flat = {}
+            for name in font.getGlyphOrder():
+                g = glyf[name]
+                if g.isComposite():
+                    coords, end_pts, flags = g.getCoordinates(glyf)  # tự xử lý cả kiểu đặt dấu theo điểm neo
+                    ng = Glyph()
+                    ng.numberOfContours = len(end_pts)
+                    ng.coordinates = coords
+                    ng.endPtsOfContours = list(end_pts)
+                    ng.flags = array("B", [f & 0x01 for f in flags])
+                    ng.program = empty
+                    flat[name] = ng
+            for name, ng in flat.items():
+                glyf[name] = ng
+            for name in font.getGlyphOrder():
+                g = glyf[name]
+                if g.numberOfContours != 0 and hasattr(g, "program"):
+                    g.program = empty
+            for tag in ("fpgm", "prep", "cvt ", "hdmx", "LTSH", "VDMX", "gasp"):
+                if tag in font:
+                    del font[tag]
+            maxp = font["maxp"]
+            for attr in ("maxSizeOfInstructions", "maxFunctionDefs", "maxInstructionDefs",
+                         "maxStackElements", "maxStorage", "maxTwilightPoints"):
+                if hasattr(maxp, attr):
+                    setattr(maxp, attr, 0)
+            font_dir.mkdir(parents=True, exist_ok=True)
+            font.save(str(dest))
+            logger.info(f"Đã tạo font phẳng {dest.name} ({len(flat)} chữ ghép đã được làm liền)")
+            return dest
+        except Exception as e:
+            logger.warning(f"Không tạo được font phẳng từ {src}: {e}. Dùng font gốc.")
+            return src
+
+    @classmethod
+    def _flat_font_files(cls, font_files: Dict[str, Path]) -> Dict[str, Path]:
+        return {k: cls._flatten_font(Path(v)) for k, v in font_files.items()}
 
     @classmethod
     def download_font(cls, url: str, dest_path: Path) -> bool:
@@ -182,10 +336,13 @@ class HTMLGeneratorService:
         logger.info(f"Đang tải font {dest_path.name} từ Google Fonts...")
         try:
             # Thiết lập User-Agent giả lập trình duyệt để tránh bị GitHub block
-            opener = urllib.request.build_opener()
-            opener.addheaders = [('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')]
-            urllib.request.install_opener(opener)
-            urllib.request.urlretrieve(url, str(dest_path))
+            request = urllib.request.Request(
+                url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+            )
+            # Có giới hạn thời gian: mạng nghẽn thì dùng font hệ thống, không để việc xuất PDF treo mãi
+            with urllib.request.urlopen(request, timeout=8) as response:
+                data = response.read()
+            dest_path.write_bytes(data)
             logger.info(f"Tải thành công font: {dest_path.name}")
             return True
         except Exception as e:
@@ -248,6 +405,7 @@ class HTMLGeneratorService:
                     "bi": Path("C:/Windows/Fonts/arialbi.ttf")
                 }
                 
+        font_files = cls._flat_font_files(font_files)
         try:
             # Đăng ký các tệp font này với ReportLab
             pdfmetrics.registerFont(TTFont('BookFont', str(font_files["reg"])))
@@ -283,13 +441,13 @@ class HTMLGeneratorService:
         
         # Nếu font cục bộ đã tồn tại hoàn chỉnh, dùng luôn
         if all(path.exists() for path in font_files.values()):
-            return {k: str(v.resolve()).replace("\\", "/") for k, v in font_files.items()}
+            return {k: str(v.resolve()).replace("\\", "/") for k, v in cls._flat_font_files(font_files).items()}
             
         # Thử tải hoặc tìm font hệ thống
         cls.register_system_fonts()
         
         if all(path.exists() for path in font_files.values()):
-            return {k: str(v.resolve()).replace("\\", "/") for k, v in font_files.items()}
+            return {k: str(v.resolve()).replace("\\", "/") for k, v in cls._flat_font_files(font_files).items()}
             
         # Fallback sang font hệ thống Windows
         sys_fonts = {
@@ -299,7 +457,7 @@ class HTMLGeneratorService:
             "bi": Path("C:/Windows/Fonts/timesbi.ttf")
         }
         if sys_fonts["reg"].exists():
-            return {k: str(v.resolve()).replace("\\", "/") for k, v in sys_fonts.items()}
+            return {k: str(v.resolve()).replace("\\", "/") for k, v in cls._flat_font_files(sys_fonts).items()}
             
         sys_fonts_arial = {
             "reg": Path("C:/Windows/Fonts/arial.ttf"),
@@ -307,11 +465,11 @@ class HTMLGeneratorService:
             "italic": Path("C:/Windows/Fonts/ariali.ttf"),
             "bi": Path("C:/Windows/Fonts/arialbi.ttf")
         }
-        return {k: str(v.resolve()).replace("\\", "/") for k, v in sys_fonts_arial.items()}
+        return {k: str(v.resolve()).replace("\\", "/") for k, v in cls._flat_font_files(sys_fonts_arial).items()}
 
     @classmethod
-    def generate_html(cls, title: str, author: str, translated_text: str, job_id: str = None) -> str:
-        body_content = cls._text_to_html_paragraphs(translated_text, job_id)
+    def generate_html(cls, title: str, author: str, translated_text: str, job_id: str = None, structured: bool = False) -> str:
+        body_content = cls._text_to_html_paragraphs(translated_text, job_id, structured)
         font_paths = cls.get_font_paths()
         
         html_template = f"""<!DOCTYPE html>
@@ -424,6 +582,20 @@ class HTMLGeneratorService:
         
         .first-p {{
             text-indent: 0 !important;
+        }}
+
+        p.section-num {{
+            text-indent: 0;
+            text-align: center;
+            font-weight: bold;
+            margin-top: 1.2em;
+            margin-bottom: 0.6em;
+        }}
+
+        p.scene-break {{
+            text-indent: 0;
+            text-align: center;
+            margin: 0.8em 0;
         }}
 
         p.toc-line {{

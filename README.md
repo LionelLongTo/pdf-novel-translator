@@ -82,7 +82,7 @@ sequenceDiagram
 
 ### 1. Yêu cầu hệ thống
 *   Python 3.9 trở lên
-*   Cơ sở dữ liệu PostgreSQL (Khuyên dùng Neon Tech) hoặc SQLite cục bộ
+*   Cơ sở dữ liệu SQLite cục bộ (không cần cài gì thêm) hoặc PostgreSQL (ví dụ Neon Tech)
 
 ### 2. Cài đặt các gói phụ thuộc
 Tải mã nguồn và cài đặt thư viện:
@@ -105,7 +105,7 @@ cp .env.example .env
 ```
 Mở `.env` bằng trình chỉnh sửa và cập nhật:
 *   `OPENROUTER_API_KEY`: API Key OpenRouter của bạn.
-*   `DATABASE_URL`: Đường dẫn kết nối database Neon PostgreSQL (hoặc giữ mặc định SQLite cục bộ).
+*   `DATABASE_URL`: Đường dẫn kết nối database, ví dụ `sqlite:///./noveltrans.db` hoặc chuỗi kết nối PostgreSQL. Với SQLite, file `.db` chứa toàn bộ sách đã dịch: hãy sao lưu nó.
 *   `OPENROUTER_ALLOW_FALLBACKS`: Đặt thành `False` để ép buộc sử dụng BYOK.
 
 ### 4. Khởi chạy Server

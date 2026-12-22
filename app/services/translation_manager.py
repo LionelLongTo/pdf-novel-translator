@@ -4,25 +4,130 @@ from datetime import datetime
 from pathlib import Path
 import logging
 import os
+import re
+import threading
+import time
 
 from app.config import settings
 from app.models import TranslationJob, TranslationChunk, GlossaryItem
 from app.repositories import JobRepository, ChunkRepository, GlossaryRepository
-from app.services.pdf_service import PDFService
+from app.services.book_source import source_service, is_epub
 from app.services.translator_service import TranslatorService, NonRetryableTranslationError
 from app.services.html_generator_service import HTMLGeneratorService
+from app.services.epub_generator_service import EpubGeneratorService
 from app.database import SessionLocal
+from app.services import runtime_settings
+from app.services.languages import detect_language
 
 logger = logging.getLogger(__name__)
 
 class TranslationManager:
+    # Các job đang có vòng lặp dịch chạy thật trong tiến trình này (trạng thái 'translating' trong DB có thể là
+    # trạng thái cũ còn sót lại sau khi server khởi động lại)
+    _active_jobs: set = set()
+    _active_lock = threading.Lock()
+    # Khóa cho việc xếp hàng / lấy job từ hàng đợi (tránh chạy quá số cuốn cho phép)
+    _queue_lock = threading.RLock()
+    # Tốc độ đo được của từng job trong lần chạy hiện tại: {job_id: {"sec_per_page": x, "samples": n}}
+    _job_speed: dict = {}
+
+    @classmethod
+    def running_count(cls) -> int:
+        with cls._active_lock:
+            return len(cls._active_jobs)
+
+    @classmethod
+    def _spawn_loop(cls, job_id: str) -> None:
+        """Chạy vòng dịch của job trên một luồng riêng; job phải được đăng ký vào _active_jobs trước."""
+        threading.Thread(
+            target=cls.execute_translation_loop, args=(job_id, True),
+            daemon=True, name=f"translate-{job_id[:8]}"
+        ).start()
+
+    @classmethod
+    def dispatch_queue(cls) -> None:
+        """Lấy các job đang chờ trong hàng đợi (cũ nhất trước) và cho chạy khi còn chỗ."""
+        with cls._queue_lock:
+            db = SessionLocal()
+            try:
+                while cls.running_count() < runtime_settings.get_max_concurrent():
+                    job = db.query(TranslationJob).filter(TranslationJob.status == "queued") \
+                        .order_by(TranslationJob.queued_at.asc(), TranslationJob.created_at.asc()).first()
+                    if not job:
+                        break
+                    job.status = "translating"
+                    job.queued_at = None
+                    job.error_message = ""
+                    db.query(TranslationChunk).filter(
+                        TranslationChunk.job_id == job.id, TranslationChunk.status == "translating"
+                    ).update({"status": "pending"})
+                    db.commit()
+                    with cls._active_lock:
+                        cls._active_jobs.add(job.id)
+                    logger.info(f"Hàng đợi: bắt đầu dịch Job {job.id} ({job.filename}).")
+                    cls._spawn_loop(job.id)
+            except Exception as e:
+                logger.error(f"Lỗi khi lấy job từ hàng đợi: {e}", exc_info=True)
+            finally:
+                db.close()
+
+    @classmethod
+    def queue_position(cls, db: Session, job: TranslationJob):
+        if job.status != "queued":
+            return None
+        if not job.queued_at:
+            return 1
+        ahead = db.query(TranslationJob).filter(
+            TranslationJob.status == "queued",
+            TranslationJob.queued_at < job.queued_at
+        ).count()
+        return ahead + 1
+
+    @classmethod
+    def estimate_seconds(cls, db: Session, job: TranslationJob):
+        """
+        Ước tính thời gian dịch còn lại (giây) theo tốc độ thực tế: ưu tiên tốc độ đo được của chính job
+        trong lần chạy này, nếu chưa có thì dùng tốc độ trung bình đã đo của provider/model đó.
+        Trả về (eta_seconds, sec_per_page) hoặc (None, None) khi chưa có dữ liệu.
+        """
+        if job.status not in ("translating", "queued", "paused", "pending", "scanned") or (job.progress or 0) >= 100:
+            return None, None
+        speed = (cls._job_speed.get(job.id) or {}).get("sec_per_page") \
+            or runtime_settings.get_speed(runtime_settings.speed_key(job.translator_provider, job.translator_model))
+        if not speed:
+            return None, None
+        remaining_pages = 0
+        for start, end in db.query(TranslationChunk.start_page, TranslationChunk.end_page).filter(
+            TranslationChunk.job_id == job.id, TranslationChunk.status != "completed"
+        ).all():
+            remaining_pages += end - start + 1
+        return int(remaining_pages * speed), round(speed, 1)
+
+    @classmethod
+    def fill_runtime_fields(cls, db: Session, job: TranslationJob, response) -> None:
+        response.queue_position = cls.queue_position(db, job)
+        response.eta_seconds, response.sec_per_page = cls.estimate_seconds(db, job)
+
+    @classmethod
+    def is_job_running(cls, job_id: str) -> bool:
+        with cls._active_lock:
+            return job_id in cls._active_jobs
+
+    @staticmethod
+    def display_title(filename: str) -> str:
+        """Tên sách để hiển thị: bỏ đuôi file và tiền tố watermark kiểu '_OceanofPDF.com_'."""
+        stem = Path(filename or "").stem
+        stem = re.sub(r"(?i)_*oceanofpdf\.com_*", " ", stem)
+        return re.sub(r"[\s_]+", " ", stem.replace("-", " ")).strip() or (filename or "")
+
     @staticmethod
     def create_job_from_upload(db: Session, filename: str, file_path: str) -> TranslationJob:
         """
-        Tạo mới một Job dịch thuật từ tệp tin PDF tải lên.
+        Tạo mới một Job dịch thuật từ tệp tin PDF hoặc EPUB tải lên.
         """
-        # Phân tích PDF lấy thông tin số trang, số từ, dự chi chi phí/thời gian
-        info = PDFService.get_pdf_info(file_path)
+        # Phân tích sách lấy thông tin số trang, số từ, dự chi chi phí/thời gian
+        source = source_service(file_path)
+        info = source.get_book_info(file_path)
         
         # Khởi tạo bản ghi Job qua Repository
         job = TranslationJob(
@@ -39,25 +144,32 @@ class TranslationManager:
         
         # Trích xuất toàn bộ hình ảnh minh họa từ PDF gốc
         try:
-            img_count = PDFService.extract_images(file_path, job.id)
-            logger.info(f"Đã trích xuất {img_count} ảnh minh họa từ PDF gốc cho Job {job.id}")
+            img_count = source.extract_images(file_path, job.id)
+            logger.info(f"Đã trích xuất {img_count} ảnh minh họa từ sách gốc cho Job {job.id}")
         except Exception as e:
-            logger.error(f"Lỗi khi trích xuất hình ảnh minh họa từ PDF gốc: {e}")
+            logger.error(f"Lỗi khi trích xuất hình ảnh minh họa từ sách gốc: {e}")
         
         # Phân chia và tạo sẵn các Chunks dịch (mặc định mỗi chunk 8 trang)
-        chunks = PDFService.generate_chunks(file_path, chunk_size=8)
+        chunks = source.generate_chunks(file_path, chunk_size=8)
+        full_text = []
         for c in chunks:
-            # Trích xuất text tiếng Anh trước để lưu vào original_text (tránh lỗi NotNull và tối ưu tiến độ)
-            en_text = PDFService.extract_text_range(file_path, c["start_page"], c["end_page"])
+            # Trích xuất văn bản gốc trước để lưu vào original_text (tránh lỗi NotNull và tối ưu tiến độ)
+            source_text = source.extract_text_range(file_path, c["start_page"], c["end_page"])
             chunk = TranslationChunk(
                 job_id=job.id,
                 start_page=c["start_page"],
                 end_page=c["end_page"],
-                original_text=en_text,
+                original_text=source_text,
                 status="pending"
             )
             ChunkRepository.create(db, chunk)
-            
+            full_text.append(source_text)
+
+        # Tự nhận diện ngôn ngữ nguồn từ toàn bộ văn bản (người dùng đổi lại được trước khi dịch)
+        job.source_language = detect_language("\n".join(full_text))
+        JobRepository.update(db, job)
+        logger.info(f"Ngôn ngữ nguồn nhận diện được cho Job {job.id}: {job.source_language}")
+
         return job
 
     @classmethod
@@ -101,6 +213,8 @@ class TranslationManager:
                 job.translator_provider = settings_update.translator_provider
             if settings_update.translator_model:
                 job.translator_model = settings_update.translator_model
+            if settings_update.source_language:
+                job.source_language = settings_update.source_language
 
                 
             # Cập nhật bảng từ vựng tùy chỉnh (nếu được truyền lên)
@@ -121,20 +235,72 @@ class TranslationManager:
                 GlossaryRepository.bulk_create(db, job_id, db_items, commit=False)
                 
         # Chuyển trạng thái các chunk bị kẹt ở 'translating' về 'pending' để dịch lại khi resume
+        # (bỏ qua nếu vòng lặp đang chạy: chunk đó đang được dịch thật)
         from app.models import TranslationChunk
-        db.query(TranslationChunk).filter(
-            TranslationChunk.job_id == job_id,
-            TranslationChunk.status == "translating"
-        ).update({"status": "pending"})
+        if not cls.is_job_running(job_id):
+            db.query(TranslationChunk).filter(
+                TranslationChunk.job_id == job_id,
+                TranslationChunk.status == "translating"
+            ).update({"status": "pending"})
 
-        # Chuyển trạng thái Job sang đang dịch và kích hoạt Background Task
-        JobRepository.update_status(db, job_id, status="translating", error_message="")
-        db.commit()
-        
-        # Đăng ký luồng dịch chạy nền
-        background_tasks.add_task(cls.execute_translation_loop, job_id)
-        
+        with cls._queue_lock:
+            if cls.is_job_running(job_id):
+                # Đang dịch: chỉ cập nhật cấu hình, không mở thêm vòng lặp
+                JobRepository.update_status(db, job_id, status="translating", error_message="")
+                db.commit()
+                logger.info(f"Job {job_id} đang được dịch, chỉ cập nhật cấu hình, không mở thêm vòng lặp.")
+            elif cls.running_count() >= runtime_settings.get_max_concurrent():
+                # Đủ số cuốn chạy cùng lúc: xếp vào hàng đợi
+                job.status = "queued"
+                job.queued_at = job.queued_at or datetime.utcnow()
+                job.error_message = ""
+                db.commit()
+                logger.info(f"Job {job_id} vào hàng đợi (đang chạy {cls.running_count()} cuốn).")
+            else:
+                job.status = "translating"
+                job.queued_at = None
+                job.error_message = ""
+                db.commit()
+                with cls._active_lock:
+                    cls._active_jobs.add(job_id)
+                cls._spawn_loop(job_id)
+        db.refresh(job)
         return job
+
+    @classmethod
+    def delete_job(cls, db: Session, job_id: str) -> None:
+        """
+        Xóa hẳn một cuốn sách: bản ghi job, các chunk, glossary, file gốc đã tải lên,
+        file PDF/EPUB/HTML bản dịch và ảnh minh họa đã trích xuất. Không xóa được khi đang dịch.
+        """
+        job = JobRepository.get_by_id(db, job_id)
+        if not job:
+            raise LookupError("Không tìm thấy Job dịch thuật.")
+        if cls.is_job_running(job_id):
+            raise RuntimeError("Cuốn sách đang được dịch. Hãy tạm dừng trước khi xóa.")
+
+        files = []
+        if job.file_path:
+            files.append(Path(job.file_path))
+        if job.output_pdf_path:
+            files += [Path(job.output_pdf_path), Path(job.output_pdf_path).with_suffix(".html")]
+        files.append(cls.epub_output_path(job_id))
+        image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job_id
+        filename = job.filename
+
+        db.delete(job)  # cascade xóa chunks + glossary
+        db.commit()
+
+        import shutil
+        for f in files:
+            try:
+                if f.exists():
+                    f.unlink()
+            except OSError as e:
+                logger.warning(f"Không xóa được file {f}: {e}")
+        if image_dir.exists():
+            shutil.rmtree(image_dir, ignore_errors=True)
+        logger.info(f"Đã xóa Job {job_id} ({filename}).")
 
     @staticmethod
     def pause_translation_job(db: Session, job_id: str) -> TranslationJob:
@@ -145,13 +311,33 @@ class TranslationManager:
         if not job:
             raise ValueError("Không tìm thấy Job dịch thuật.")
             
-        if job.status == "translating":
+        if job.status in ("translating", "queued"):
+            job.queued_at = None
             JobRepository.update_status(db, job_id, status="paused")
             
         return job
 
     @classmethod
-    def execute_translation_loop(cls, job_id: str):
+    def execute_translation_loop(cls, job_id: str, preregistered: bool = False):
+        if not preregistered:
+            with cls._active_lock:
+                if job_id in cls._active_jobs:
+                    logger.info(f"Job {job_id} đã có vòng lặp dịch đang chạy, bỏ qua lần gọi trùng.")
+                    return
+                cls._active_jobs.add(job_id)
+        try:
+            cls._run_translation_loop(job_id)
+        except Exception as e:
+            logger.error(f"Vòng dịch của Job {job_id} dừng do lỗi: {e}", exc_info=True)
+        finally:
+            with cls._active_lock:
+                cls._active_jobs.discard(job_id)
+            cls._job_speed.pop(job_id, None)
+            # Còn chỗ trống: cho cuốn tiếp theo trong hàng đợi chạy
+            cls.dispatch_queue()
+
+    @classmethod
+    def _run_translation_loop(cls, job_id: str):
         """
         Vòng lặp dịch nền cuốn chiếu.
         Mở và đóng DB session độc lập cho từng chunk để tránh giữ kết nối nhàn rỗi (idle timeout) khi gọi API LLM.
@@ -209,12 +395,13 @@ class TranslationManager:
                 custom_instructions = job.custom_instructions
                 translator_provider = job.translator_provider or "openrouter"
                 translator_model = getattr(job, 'translator_model', 'deepseek-v4-pro') or 'deepseek-v4-pro'
+                source_language = job.source_language
 
                 
-                # Đảm bảo có text tiếng Anh
+                # Đảm bảo có văn bản gốc
                 en_text = chunk.original_text or ""
                 if not en_text:
-                    en_text = PDFService.extract_text_range(file_path, start_page, end_page)
+                    en_text = source_service(file_path).extract_text_range(file_path, start_page, end_page)
                     chunk.original_text = en_text
                 
                 # Cập nhật trạng thái chunk và job trước khi giải phóng kết nối DB
@@ -236,6 +423,7 @@ class TranslationManager:
             vi_text = ""
             summary_updates = ""
             
+            chunk_started = time.monotonic()
             while retry_count < max_retries and not translation_success:
                 try:
                     vi_text, summary_updates = translator.translate_chunk(
@@ -245,7 +433,8 @@ class TranslationManager:
                         tone_style=tone_style,
                         custom_instructions=custom_instructions,
                         translator_provider=translator_provider,
-                        translator_model=translator_model
+                        translator_model=translator_model,
+                        source_language=source_language
                     )
                     translation_success = True
                 except NonRetryableTranslationError as e:
@@ -261,7 +450,6 @@ class TranslationManager:
                         f"Lỗi dịch chunk {start_page}-{end_page} lần {retry_count}/{max_retries}: {e}"
                     )
                     if retry_count < max_retries:
-                        import time
                         wait_time = retry_count * 3  # Chờ tăng dần: 3s, 6s
                         logger.info(f"Đang đợi {wait_time} giây trước khi thử lại...")
                         time.sleep(wait_time)
@@ -284,6 +472,21 @@ class TranslationManager:
                         translated_text=vi_text,
                         summary_update=summary_updates
                     )
+                    chunk.translated_at = datetime.utcnow()
+
+                    # Ghi nhận tốc độ thực tế (giây/trang) cho job này và cho provider/model
+                    elapsed = time.monotonic() - chunk_started
+                    pages = end_page - start_page + 1
+                    if pages > 0 and elapsed > 0:
+                        prev = cls._job_speed.get(job_id)
+                        spp = elapsed / pages
+                        cls._job_speed[job_id] = {
+                            "sec_per_page": spp if not prev else 0.3 * spp + 0.7 * prev["sec_per_page"],
+                            "samples": (prev or {}).get("samples", 0) + 1,
+                        }
+                        runtime_settings.record_speed(
+                            runtime_settings.speed_key(translator_provider, translator_model), elapsed, pages
+                        )
                     
                     # Cập nhật tóm tắt cốt truyện cuộn chiếu
                     new_summary = job.running_summary
@@ -316,6 +519,45 @@ class TranslationManager:
                 db.close()
 
     @staticmethod
+    def epub_output_path(job_id: str) -> Path:
+        return settings.OUTPUT_DIR / f"translated_{job_id}.epub"
+
+    @staticmethod
+    def book_author(job: TranslationJob) -> str:
+        """Tên tác giả ghi trong file EPUB gốc; PDF thường không có thông tin này."""
+        if is_epub(job.file_path):
+            try:
+                from app.services.epub_service import load_epub
+                return load_epub(job.file_path).author or "Tác giả gốc"
+            except Exception as e:
+                logger.warning(f"Không đọc được tên tác giả từ EPUB gốc: {e}")
+        return "Tác giả gốc"
+
+    @classmethod
+    def export_epub(cls, db: Session, job: TranslationJob) -> Path:
+        """Dựng file EPUB từ bản dịch trong DB. Chỉ mất khoảng một giây nên luôn dựng mới khi người dùng tải."""
+        text = "\n\n".join(c.translated_text for c in ChunkRepository.get_all_by_job(db, job.id) if c.translated_text)
+        source, cover, cover_is_first_page = source_service(job.file_path), None, True
+        try:
+            image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job.id
+            if not image_dir.exists():
+                source.extract_images(job.file_path, job.id)
+            cover = source.get_cover(job.file_path)
+            if is_epub(job.file_path):
+                from app.services.epub_service import load_epub
+                book = load_epub(job.file_path)
+                cover_is_first_page = book.pages[0].images == [book.cover]
+        except Exception as e:  # mất file gốc thì vẫn xuất được phần chữ
+            logger.warning(f"Không lấy được ảnh từ sách gốc cho Job {job.id}: {e}")
+        path = cls.epub_output_path(job.id)
+        EpubGeneratorService.generate(
+            cls.display_title(job.filename).title(), cls.book_author(job), text, str(path),
+            job_id=job.id, structured=is_epub(job.file_path), cover=cover,
+            cover_is_first_page=cover_is_first_page,
+        )
+        return path
+
+    @staticmethod
     def compile_final_document(db: Session, job: TranslationJob):
         """
         Tổng hợp tất cả các đoạn dịch đã lưu trong DB và xuất ra file HTML + PDF cuối cùng.
@@ -327,20 +569,22 @@ class TranslationManager:
             
             # Chuẩn hóa tên tiêu đề
             filename_no_ext = Path(job.filename).stem
-            title = filename_no_ext.replace("_", " ").replace("-", " ").title()
-            author = "Tác giả gốc"
+            title = TranslationManager.display_title(job.filename).title()
+            author = TranslationManager.book_author(job)
             
             # Đảm bảo hình ảnh được trích xuất (tự hồi phục cho các Job cũ hoặc khi tải lại)
             image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job.id
             if not image_dir.exists() or not any(image_dir.iterdir()):
                 try:
                     logger.info(f"Đang kiểm tra và trích xuất ảnh minh họa cho Job {job.id}...")
-                    PDFService.extract_images(job.file_path, job.id)
+                    source_service(job.file_path).extract_images(job.file_path, job.id)
                 except Exception as img_err:
                     logger.warning(f"Lỗi khi trích xuất hình ảnh bổ sung: {img_err}")
             
             # Sinh mã HTML (truyền job_id để chèn hình ảnh tương ứng với từng trang)
-            html_content = HTMLGeneratorService.generate_html(title, author, full_translation, job_id=job.id)
+            html_content = HTMLGeneratorService.generate_html(
+                title, author, full_translation, job_id=job.id, structured=is_epub(job.file_path)
+            )
             
             # Đường dẫn lưu file
             pdf_filename = f"translated_{job.id}.pdf"

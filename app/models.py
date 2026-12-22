@@ -40,15 +40,17 @@ class TranslationJob(Base):
     estimated_cost = Column(Float, default=0.0)
     estimated_time = Column(Integer, default=0) # tính bằng giây
     
-    status = Column(String(50), default="pending") # pending, scanning, scanned, translating, paused, completed, failed
+    status = Column(String(50), default="pending") # pending, scanning, scanned, queued, translating, paused, completed, failed
+    queued_at = Column(DateTime, nullable=True)  # thời điểm vào hàng đợi (xếp thứ tự FIFO)
     progress = Column(Float, default=0.0)
     current_page = Column(Integer, default=0)
     
     running_summary = Column(Text, default="")
-    tone_style = Column(String(100), default="literary") # literary (văn học), detective (trinh thám), modern (hiện đại), classic (cổ điển), custom
+    tone_style = Column(String(100), default="literary") # literary (văn học), detective (trinh thám), modern (hiện đại), classic (cổ điển), horror (kinh dị), custom
     custom_instructions = Column(Text, default="") # các lưu ý khác từ người dùng
     translator_provider = Column(String(50), default="openrouter") # openrouter, google, alibaba, antigravity, claude
     translator_model = Column(String(100), default="deepseek-v4-pro")
+    source_language = Column(String(10), default="en") # ngôn ngữ gốc của sách: en, fr, es, de, it, ru, nl, ja, zh (xem app/services/languages.py)
 
     
     error_message = Column(Text, nullable=True)
