@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.database import engine, Base
 from app.config import settings
-from app.handlers import translate_router, glossary_router, queue_router, tts_router, phone_router, shelf_router
+from app.handlers import translate_router, glossary_router, queue_router, tts_router, phone_router, shelf_router, music_router
 
 # Cấu hình logging
 logging.basicConfig(
@@ -107,6 +107,7 @@ app.include_router(queue_router, prefix="/api")
 app.include_router(tts_router, prefix="/api")
 app.include_router(phone_router, prefix="/api")
 app.include_router(shelf_router, prefix="/api")
+app.include_router(music_router, prefix="/api")
 
 
 @app.on_event("shutdown")

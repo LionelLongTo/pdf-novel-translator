@@ -266,12 +266,14 @@ class TranslatorService:
             return model
         return settings.ANTIGRAVITY_MODEL
 
-    def _call_antigravity_cli(self, system_prompt: str, user_content: str, model: Optional[str] = None, json_mode: bool = False) -> str:
+    def _call_antigravity_cli(self, system_prompt: str, user_content: str, model: Optional[str] = None, json_mode: bool = False,
+                              web_search: bool = False, timeout: Optional[int] = None) -> str:
         """
         Gọi Antigravity CLI (`agy`) ở chế độ headless.
         Prompt được gửi qua stdin dạng stream-json (tránh giới hạn độ dài dòng lệnh của Windows),
         kết quả đọc từ event `result` trong NDJSON trả về ở stdout.
         Yêu cầu: đã cài `agy` và đăng nhập một lần bằng phiên `agy` tương tác.
+        web_search: cho agent tìm trên web (chạy trong sandbox, vẫn không được đụng tới file hay lệnh).
         """
         cli = settings.ANTIGRAVITY_CLI_PATH
         exe = shutil.which(cli) or (cli if os.path.isfile(cli) else None)
@@ -292,6 +294,12 @@ class TranslatorService:
             "IMPORTANT: This is a pure text task. Do NOT use any tools, do NOT read, create or edit files, "
             "do NOT run commands. Answer directly in your reply."
         )
+        if web_search:
+            cmd.append("--sandbox")
+            guard = (
+                "IMPORTANT: The only tool you may use is web search. Do NOT read, create or edit files, "
+                "do NOT run commands. Give the result directly in your reply."
+            )
         if json_mode:
             guard += " Reply with a single valid JSON object only, no markdown fences, no extra text."
         parts = [guard]
@@ -315,12 +323,12 @@ class TranslatorService:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=settings.ANTIGRAVITY_TIMEOUT,
+                timeout=timeout or settings.ANTIGRAVITY_TIMEOUT,
                 cwd=str(workdir),
                 creationflags=creationflags,
             )
         except subprocess.TimeoutExpired:
-            raise RuntimeError(f"Antigravity CLI quá thời gian chờ ({settings.ANTIGRAVITY_TIMEOUT}s).")
+            raise RuntimeError(f"Antigravity CLI quá thời gian chờ ({timeout or settings.ANTIGRAVITY_TIMEOUT}s).")
 
         result_event = None
         deltas: List[str] = []
@@ -381,10 +389,11 @@ class TranslatorService:
                     env.pop(key, None)
         return env
 
-    def _call_claude_cli(self, system_prompt: str, user_content: str, model: Optional[str] = None, json_mode: bool = False) -> str:
+    def _call_claude_cli(self, system_prompt: str, user_content: str, model: Optional[str] = None, json_mode: bool = False,
+                         web_search: bool = False, timeout: Optional[int] = None) -> str:
         """
         Gọi Claude Code CLI (`claude -p`) ở chế độ headless, dùng tài khoản đã đăng nhập.
-        - Tắt toàn bộ công cụ (--tools ""), bỏ qua CLAUDE.md/plugin/hook (--safe-mode).
+        - Tắt toàn bộ công cụ (--tools ""), trừ tìm trên web khi web_search=True, bỏ qua CLAUDE.md/plugin/hook (--safe-mode).
         - System prompt đi qua file tạm, nội dung chunk đi qua stdin (không bị giới hạn độ dài dòng lệnh).
         Raise TranslationRefusedError nếu Claude từ chối (stop_reason = refusal).
         """
@@ -404,8 +413,10 @@ class TranslatorService:
                 "Reply with a single valid JSON object only, no markdown fences, no extra text."
 
         prompt_file = None
-        cmd = [exe, "-p", "--model", model_name, "--tools", "", "--safe-mode",
+        cmd = [exe, "-p", "--model", model_name, "--tools", "WebSearch" if web_search else "", "--safe-mode",
                "--no-session-persistence", "--output-format", "json"]
+        if web_search:
+            cmd += ["--allowedTools", "WebSearch"]
         if system_prompt:
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt", dir=str(workdir), delete=False) as f:
                 f.write(system_prompt)
@@ -422,13 +433,13 @@ class TranslatorService:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=settings.CLAUDE_TIMEOUT,
+                timeout=timeout or settings.CLAUDE_TIMEOUT,
                 cwd=str(workdir),
                 env=self._claude_cli_env(),
                 creationflags=creationflags,
             )
         except subprocess.TimeoutExpired:
-            raise RuntimeError(f"Claude CLI quá thời gian chờ ({settings.CLAUDE_TIMEOUT}s).")
+            raise RuntimeError(f"Claude CLI quá thời gian chờ ({timeout or settings.CLAUDE_TIMEOUT}s).")
         finally:
             if prompt_file:
                 try:
