@@ -8,6 +8,7 @@ import tempfile
 from typing import Dict, List, Optional, Tuple, Any
 from openai import OpenAI
 from app.config import settings
+from app.services.languages import LANGUAGES, DEFAULT_LANGUAGE, count_cjk, normalize as normalize_language
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +55,9 @@ TONE_STYLES = {
     ),
 }
 
-# Hướng dẫn dịch chửi thề / tục tĩu: áp dụng cho mọi phong cách và mọi provider
-PROFANITY_GUIDE = """Profanity and slurs: keep exactly the same intensity as the original. Never soften, euphemize or drop them (do NOT turn "for fuck's sake" into "làm ơn đi", or "shit" into "trời ơi"). Use natural Vietnamese equivalents of the same strength, e.g.:
-- "fuck" / "fucking" / "for fuck's sake" -> "mẹ kiếp", "địt mẹ", "đụ má", "chó chết", "khốn nạn", "con mẹ nó" (pick what fits the speaker)
-- "shit" -> "chết tiệt", "khốn kiếp", "cứt"
-- "damn" / "goddamn" / "hell" -> "chết tiệt", "quỷ tha ma bắt", "mẹ nó"
-- "bastard" / "son of a bitch" -> "đồ khốn", "thằng chó", "đồ chó đẻ"
-- "bitch" -> "con khốn", "con điếm" (by context)
+# Hướng dẫn dịch chửi thề / tục tĩu: áp dụng cho mọi phong cách và mọi provider (ví dụ theo từng ngôn ngữ nguồn)
+PROFANITY_GUIDE = """Profanity and slurs: keep exactly the same intensity as the original. Never soften, euphemize or drop them (do NOT turn a crude curse into "làm ơn đi" or "trời ơi"). Use natural Vietnamese equivalents of the same strength, e.g.:
+{examples}
 Mild original = mild Vietnamese; crude original = crude Vietnamese. Write swear words in full, never masked with asterisks. Match each character's voice (a priest swears differently from a biker)."""
 
 class TranslatorService:
@@ -488,7 +485,9 @@ class TranslatorService:
                     summary_updates = content[idx + len("[START_SUMMARY]"):].strip()
 
         # Độ dài bản gốc (bỏ marker trang) để so: bản dịch tiếng Việt thường không ngắn hơn bản gốc nhiều
-        source_len = len(re.sub(r"--- PAGE \d+ ---", "", source_text or "").strip())
+        source_body = re.sub(r"--- PAGE \d+ ---", "", source_text or "").strip()
+        # Mỗi chữ Hán/Kana dịch ra khoảng 3 ký tự tiếng Việt: tính gấp đôi để vẫn phát hiện được bản dịch bị cắt
+        source_len = len(source_body) + count_cjk(source_body)
         min_len = 0.35 * source_len if source_len > 300 else 0
 
         if not translated_text and not summary_updates:
@@ -520,17 +519,18 @@ class TranslatorService:
 
         return translated_text, summary_updates
 
-    def scan_glossary_suggestions(self, text: str, provider: str = "openrouter", model: str = "deepseek-v4-pro") -> List[Dict[str, str]]:
+    def scan_glossary_suggestions(self, text: str, provider: str = "openrouter", model: str = "deepseek-v4-pro", source_language: str = DEFAULT_LANGUAGE) -> List[Dict[str, str]]:
         """
         Quét văn bản để tự động gợi ý nhân vật và thuật ngữ bản dịch.
         """
+        language = LANGUAGES[normalize_language(source_language)]["name"]
         prompt = f"""You are a professional literary translator and editor.
-Analyze the following introductory text from an English novel. Extract key character names, unique terminology, place names, or specialized vocabulary, and suggest their optimal Vietnamese translations or representation, keeping in mind the literary tone.
+Analyze the following introductory text from a novel written in {language}. Extract key character names, unique terminology, place names, or specialized vocabulary, and suggest their optimal Vietnamese translations or representation, keeping in mind the literary tone.
 Output your response as a valid JSON object matching the following structure:
 {{
   "glossary": [
     {{
-      "term_en": "Character name or term in English (e.g. John)",
+      "term_en": "Character name or term exactly as written in the {language} text",
       "term_vi": "Suggested Vietnamese translation (e.g. John or hắn/chàng nếu dịch ngữ cảnh, hoặc giữ nguyên tên riêng)",
       "description": "Mô tả ngắn bằng tiếng Việt: đây là ai/cái gì, và lưu ý khi dịch"
     }}
@@ -688,7 +688,8 @@ Introductory Text:
         tone_style: str,
         custom_instructions: str,
         translator_provider: str = "openrouter",
-        translator_model: str = "deepseek-v4-pro"
+        translator_model: str = "deepseek-v4-pro",
+        source_language: str = DEFAULT_LANGUAGE
     ) -> Tuple[str, str]:
         """
         Dịch một chunk text bằng cách gọi API OpenRouter hoặc Google Gemini.
@@ -710,12 +711,24 @@ Introductory Text:
             glossary_str = "Không có thiết lập cụ thể. Hãy tự nhận diện xưng hô phù hợp."
 
         style_desc = TONE_STYLES.get(tone_style, tone_style)
+        lang = LANGUAGES[normalize_language(source_language)]
+        profanity_guide = PROFANITY_GUIDE.format(examples=lang["profanity"])
 
-        system_prompt = f"""You are a master translator specializing in translating novels from English to Vietnamese.
+        # Văn bản từ EPUB có sẵn dấu tiêu đề và chữ nghiêng/đậm: yêu cầu giữ nguyên để dựng lại đúng cấu trúc sách
+        markup_note = ""
+        if re.search(r"(?m)^#{2,3} |\*\S", text):
+            markup_note = (
+                "\nThe text uses light markup that MUST be kept: a line starting with '## ' or '### ' is a heading "
+                "(translate it and keep the prefix, on its own line); *italic* and **bold** go around the matching Vietnamese words; "
+                "'* * *' is a scene break. Every line is one complete paragraph: keep one output line per input line."
+            )
+
+        system_prompt = f"""You are a master translator specializing in translating novels from {lang["name"]} to Vietnamese.
 Your translations must be smooth, natural, and respect Vietnamese grammar and idiom while keeping the original author's voice and formatting.
-Avoid rigid word-for-word translation. Instead, adapt pronouns ("he", "she", "they") dynamically depending on characters' relationships and ages (e.g., "anh ấy", "cô ấy", "hắn", "nàng", "ông", "bà", "y").
+Avoid rigid word-for-word translation: translate directly from {lang["name"]} into idiomatic Vietnamese.
+{lang["guide"]}
 The source is a published work of fiction (it may be horror or thriller with violence, gore, profanity or other mature themes). Translate it faithfully and completely: do not censor, soften, summarize, skip passages or add commentary.
-{PROFANITY_GUIDE}
+{profanity_guide}
 
 Follow these guidelines strictly:
 1. Target Tone/Style: {style_desc}
@@ -729,7 +742,7 @@ Follow these guidelines strictly:
 Output format: You MUST respond in plain text using the following exact structure with the tag markers. Do NOT wrap in JSON. Your output must strictly look like this:
 
 [START_TRANSLATION]
-(The complete translated text of the input chunk in Vietnamese, keeping all page header markers like '--- PAGE X ---' and paragraphs exactly where they are)
+(The complete translated text of the input chunk in Vietnamese, keeping all page header markers like '--- PAGE X ---' and paragraphs exactly where they are){markup_note}
 [END_TRANSLATION]
 
 [START_SUMMARY]

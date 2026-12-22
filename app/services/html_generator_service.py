@@ -11,31 +11,22 @@ logger = logging.getLogger(__name__)
 
 class HTMLGeneratorService:
     @staticmethod
-    def _get_page_images_html(job_id: str, page_num: str) -> str:
+    def page_image_files(job_id: str, page_num: str) -> list:
+        """Các file ảnh của một trang (page_{page_num}_{thứ tự}.ext), xếp theo số thứ tự."""
         if not job_id:
-            return ""
-            
-        # Thư mục chứa hình ảnh của Job
+            return []
         image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job_id
         if not image_dir.exists():
-            return ""
-            
-        # Tìm tất cả file ảnh của trang này: page_{page_num}_*.ext
-        images = []
-        for file in image_dir.glob(f"page_{page_num}_*.*"):
-            if file.suffix.lower() in ['.png', '.jpg', '.jpeg', '.gif']:
-                # Đường dẫn tương đối từ workspace root, link_callback sẽ phân tích thành đường dẫn tuyệt đối
-                relative_path = f"app/resources/images/{job_id}/{file.name}"
-                images.append(relative_path)
-                
-        if not images:
-            return ""
-            
-        # Sắp xếp các ảnh theo số thứ tự
-        images.sort()
-        
+            return []
+        files = [f for f in image_dir.glob(f"page_{page_num}_*.*") if f.suffix.lower() in ('.png', '.jpg', '.jpeg', '.gif')]
+        return sorted(files, key=lambda f: (int(re.sub(r"\D", "", f.stem.rsplit("_", 1)[-1]) or 0), f.name))
+
+    @classmethod
+    def _get_page_images_html(cls, job_id: str, page_num: str) -> str:
         images_html = []
-        for img_path in images:
+        for file in cls.page_image_files(job_id, page_num):
+            # Đường dẫn tương đối từ workspace root, link_callback sẽ phân tích thành đường dẫn tuyệt đối
+            img_path = f"app/resources/images/{job_id}/{file.name}"
             images_html.append(
                 f'<div class="image-wrapper" style="text-align: center; margin: 1.5em 0; page-break-inside: avoid;">'
                 f'<img src="{img_path}" style="max-width: 100%; max-height: 8cm; display: block; margin: 0 auto;"/>'
@@ -58,14 +49,17 @@ class HTMLGeneratorService:
         return text
 
     @classmethod
-    def build_blocks(cls, text: str) -> list:
+    def build_blocks(cls, text: str, structured: bool = False) -> list:
         """
         Dựng cấu trúc sách từ bản dịch có marker '--- PAGE X ---'. Trả về danh sách (kind, value, _):
         kind là 'h' (tiêu đề chương), 'p' (đoạn văn), 'sec' (số đoạn), 'brk' (chuyển cảnh),
-        'toc' (dòng mục lục) hoặc 'img' (ảnh của trang value). Dùng chung cho PDF/HTML và chế độ đọc truyện.
+        'toc' (dòng mục lục) hoặc 'img' (ảnh của trang value). Dùng chung cho PDF/HTML/EPUB và chế độ đọc truyện.
+        structured=True cho sách gốc EPUB: mỗi dòng đã là một đoạn trọn vẹn, tiêu đề có tiền tố '## ' / '### '.
         """
         if not text:
             return []
+        if structured:
+            return cls._build_structured_blocks(text)
 
         # 1. Tách thành chuỗi dòng kèm số trang
         lines = []  # (page_num, line)
@@ -196,12 +190,47 @@ class HTMLGeneratorService:
         return blocks
 
     @classmethod
-    def _text_to_html_paragraphs(cls, text: str, job_id: str = None) -> str:
+    def _build_structured_blocks(cls, text: str) -> list:
+        """build_blocks cho sách gốc EPUB: không cần đoán để nối câu, bỏ watermark hay ghép chữ cái đầu chương."""
+        blocks = []
+        has_marks = bool(re.search(r"(?m)^\s*##\s+\S", text))
+        parts = cls._PAGE_MARK_RE.split(text)
+        page = None
+        for idx, part in enumerate(parts):
+            if idx % 2 == 1:
+                page = part
+                continue
+            for raw in part.split("\n"):
+                line = raw.strip()
+                if not line or re.fullmatch(r"(?i)\W*oceanofpdf\.com\W*", line):
+                    continue
+                mark = re.match(r"(#{1,6})\s+(.+)", line)
+                if mark and len(mark.group(1)) <= 2 or not has_marks and cls._HEADING_RE.match(line.strip("*_ ")):
+                    title = (mark.group(2) if mark else line).strip("*_ ")
+                    # Tên phần / số chương / tên chương nằm liền nhau: gộp thành một tiêu đề
+                    if blocks and blocks[-1][0] == "h":
+                        blocks[-1] = ("h", f"{blocks[-1][1]}\n{title}", False)
+                    else:
+                        blocks.append(("h", title, False))
+                elif mark:
+                    blocks.append(("sec", mark.group(2), False))
+                elif re.fullmatch(r"[*#§~—–―•⁂\s]{1,9}", line):
+                    blocks.append(("brk", line, False))
+                elif re.fullmatch(r"\d{1,3}\.?", line):
+                    blocks.append(("sec", line, False))
+                else:
+                    blocks.append(("p", line, False))
+            if page is not None:
+                blocks.append(("img", page, False))
+        return blocks
+
+    @classmethod
+    def _text_to_html_paragraphs(cls, text: str, job_id: str = None, structured: bool = False) -> str:
         """
         Dựng HTML từ bản dịch có marker '--- PAGE X ---' (xem build_blocks): mỗi dòng là một đoạn văn,
         câu vắt trang được nối lại, có tiêu đề chương, mục lục và ảnh minh họa theo trang.
         """
-        blocks = cls.build_blocks(text)
+        blocks = cls.build_blocks(text, structured=structured)
         if not blocks:
             return ""
 
@@ -307,10 +336,13 @@ class HTMLGeneratorService:
         logger.info(f"Đang tải font {dest_path.name} từ Google Fonts...")
         try:
             # Thiết lập User-Agent giả lập trình duyệt để tránh bị GitHub block
-            opener = urllib.request.build_opener()
-            opener.addheaders = [('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36')]
-            urllib.request.install_opener(opener)
-            urllib.request.urlretrieve(url, str(dest_path))
+            request = urllib.request.Request(
+                url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+            )
+            # Có giới hạn thời gian: mạng nghẽn thì dùng font hệ thống, không để việc xuất PDF treo mãi
+            with urllib.request.urlopen(request, timeout=8) as response:
+                data = response.read()
+            dest_path.write_bytes(data)
             logger.info(f"Tải thành công font: {dest_path.name}")
             return True
         except Exception as e:
@@ -436,8 +468,8 @@ class HTMLGeneratorService:
         return {k: str(v.resolve()).replace("\\", "/") for k, v in cls._flat_font_files(sys_fonts_arial).items()}
 
     @classmethod
-    def generate_html(cls, title: str, author: str, translated_text: str, job_id: str = None) -> str:
-        body_content = cls._text_to_html_paragraphs(translated_text, job_id)
+    def generate_html(cls, title: str, author: str, translated_text: str, job_id: str = None, structured: bool = False) -> str:
+        body_content = cls._text_to_html_paragraphs(translated_text, job_id, structured)
         font_paths = cls.get_font_paths()
         
         html_template = f"""<!DOCTYPE html>

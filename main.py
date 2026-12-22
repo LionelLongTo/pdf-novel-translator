@@ -33,6 +33,12 @@ try:
                 conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN translator_provider VARCHAR(50) DEFAULT 'openrouter';"))
                 conn.commit()
             logger.info("Nâng cấp database thành công.")
+        if "source_language" not in columns:
+            logger.info("Đang thực hiện nâng cấp database: thêm cột source_language vào bảng translation_jobs...")
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN source_language VARCHAR(10) DEFAULT 'en';"))
+                conn.commit()
+            logger.info("Nâng cấp database thành công.")
         if "queued_at" not in columns:
             logger.info("Đang thực hiện nâng cấp database: thêm cột queued_at vào bảng translation_jobs...")
             with engine.connect() as conn:
@@ -54,7 +60,7 @@ except Exception as e:
 
 app = FastAPI(
     title="AI Book Translator API",
-    description="Backend FastAPI dịch thuật sách PDF tiếng Anh sang tiếng Việt sử dụng AI (Gemini qua OpenRouter) với ngữ cảnh cuộn chiếu.",
+    description="Backend FastAPI dịch thuật sách PDF/EPUB tiếng Anh, Pháp, Tây Ban Nha, Đức, Ý, Nga, Hà Lan, Nhật, Trung sang tiếng Việt sử dụng AI (Gemini qua OpenRouter) với ngữ cảnh cuộn chiếu.",
     version="1.0.0"
 )
 
@@ -93,7 +99,7 @@ def read_root():
     return {
         "message": "AI Book Translator API is running smoothly.",
         "docs": "/docs",
-        "supported_formats": ["PDF"]
+        "supported_formats": ["PDF", "EPUB"]
     }
 
 if __name__ == "__main__":

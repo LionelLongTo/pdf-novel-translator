@@ -11,11 +11,13 @@ import time
 from app.config import settings
 from app.models import TranslationJob, TranslationChunk, GlossaryItem
 from app.repositories import JobRepository, ChunkRepository, GlossaryRepository
-from app.services.pdf_service import PDFService
+from app.services.book_source import source_service, is_epub
 from app.services.translator_service import TranslatorService, NonRetryableTranslationError
 from app.services.html_generator_service import HTMLGeneratorService
+from app.services.epub_generator_service import EpubGeneratorService
 from app.database import SessionLocal
 from app.services import runtime_settings
+from app.services.languages import detect_language
 
 logger = logging.getLogger(__name__)
 
@@ -121,10 +123,11 @@ class TranslationManager:
     @staticmethod
     def create_job_from_upload(db: Session, filename: str, file_path: str) -> TranslationJob:
         """
-        Tạo mới một Job dịch thuật từ tệp tin PDF tải lên.
+        Tạo mới một Job dịch thuật từ tệp tin PDF hoặc EPUB tải lên.
         """
-        # Phân tích PDF lấy thông tin số trang, số từ, dự chi chi phí/thời gian
-        info = PDFService.get_pdf_info(file_path)
+        # Phân tích sách lấy thông tin số trang, số từ, dự chi chi phí/thời gian
+        source = source_service(file_path)
+        info = source.get_book_info(file_path)
         
         # Khởi tạo bản ghi Job qua Repository
         job = TranslationJob(
@@ -141,25 +144,32 @@ class TranslationManager:
         
         # Trích xuất toàn bộ hình ảnh minh họa từ PDF gốc
         try:
-            img_count = PDFService.extract_images(file_path, job.id)
-            logger.info(f"Đã trích xuất {img_count} ảnh minh họa từ PDF gốc cho Job {job.id}")
+            img_count = source.extract_images(file_path, job.id)
+            logger.info(f"Đã trích xuất {img_count} ảnh minh họa từ sách gốc cho Job {job.id}")
         except Exception as e:
-            logger.error(f"Lỗi khi trích xuất hình ảnh minh họa từ PDF gốc: {e}")
+            logger.error(f"Lỗi khi trích xuất hình ảnh minh họa từ sách gốc: {e}")
         
         # Phân chia và tạo sẵn các Chunks dịch (mặc định mỗi chunk 8 trang)
-        chunks = PDFService.generate_chunks(file_path, chunk_size=8)
+        chunks = source.generate_chunks(file_path, chunk_size=8)
+        full_text = []
         for c in chunks:
-            # Trích xuất text tiếng Anh trước để lưu vào original_text (tránh lỗi NotNull và tối ưu tiến độ)
-            en_text = PDFService.extract_text_range(file_path, c["start_page"], c["end_page"])
+            # Trích xuất văn bản gốc trước để lưu vào original_text (tránh lỗi NotNull và tối ưu tiến độ)
+            source_text = source.extract_text_range(file_path, c["start_page"], c["end_page"])
             chunk = TranslationChunk(
                 job_id=job.id,
                 start_page=c["start_page"],
                 end_page=c["end_page"],
-                original_text=en_text,
+                original_text=source_text,
                 status="pending"
             )
             ChunkRepository.create(db, chunk)
-            
+            full_text.append(source_text)
+
+        # Tự nhận diện ngôn ngữ nguồn từ toàn bộ văn bản (người dùng đổi lại được trước khi dịch)
+        job.source_language = detect_language("\n".join(full_text))
+        JobRepository.update(db, job)
+        logger.info(f"Ngôn ngữ nguồn nhận diện được cho Job {job.id}: {job.source_language}")
+
         return job
 
     @classmethod
@@ -203,6 +213,8 @@ class TranslationManager:
                 job.translator_provider = settings_update.translator_provider
             if settings_update.translator_model:
                 job.translator_model = settings_update.translator_model
+            if settings_update.source_language:
+                job.source_language = settings_update.source_language
 
                 
             # Cập nhật bảng từ vựng tùy chỉnh (nếu được truyền lên)
@@ -258,8 +270,8 @@ class TranslationManager:
     @classmethod
     def delete_job(cls, db: Session, job_id: str) -> None:
         """
-        Xóa hẳn một cuốn sách: bản ghi job, các chunk, glossary, file PDF gốc đã tải lên,
-        file PDF/HTML bản dịch và ảnh minh họa đã trích xuất. Không xóa được khi đang dịch.
+        Xóa hẳn một cuốn sách: bản ghi job, các chunk, glossary, file gốc đã tải lên,
+        file PDF/EPUB/HTML bản dịch và ảnh minh họa đã trích xuất. Không xóa được khi đang dịch.
         """
         job = JobRepository.get_by_id(db, job_id)
         if not job:
@@ -272,6 +284,7 @@ class TranslationManager:
             files.append(Path(job.file_path))
         if job.output_pdf_path:
             files += [Path(job.output_pdf_path), Path(job.output_pdf_path).with_suffix(".html")]
+        files.append(cls.epub_output_path(job_id))
         image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job_id
         filename = job.filename
 
@@ -382,12 +395,13 @@ class TranslationManager:
                 custom_instructions = job.custom_instructions
                 translator_provider = job.translator_provider or "openrouter"
                 translator_model = getattr(job, 'translator_model', 'deepseek-v4-pro') or 'deepseek-v4-pro'
+                source_language = job.source_language
 
                 
-                # Đảm bảo có text tiếng Anh
+                # Đảm bảo có văn bản gốc
                 en_text = chunk.original_text or ""
                 if not en_text:
-                    en_text = PDFService.extract_text_range(file_path, start_page, end_page)
+                    en_text = source_service(file_path).extract_text_range(file_path, start_page, end_page)
                     chunk.original_text = en_text
                 
                 # Cập nhật trạng thái chunk và job trước khi giải phóng kết nối DB
@@ -419,7 +433,8 @@ class TranslationManager:
                         tone_style=tone_style,
                         custom_instructions=custom_instructions,
                         translator_provider=translator_provider,
-                        translator_model=translator_model
+                        translator_model=translator_model,
+                        source_language=source_language
                     )
                     translation_success = True
                 except NonRetryableTranslationError as e:
@@ -504,6 +519,45 @@ class TranslationManager:
                 db.close()
 
     @staticmethod
+    def epub_output_path(job_id: str) -> Path:
+        return settings.OUTPUT_DIR / f"translated_{job_id}.epub"
+
+    @staticmethod
+    def book_author(job: TranslationJob) -> str:
+        """Tên tác giả ghi trong file EPUB gốc; PDF thường không có thông tin này."""
+        if is_epub(job.file_path):
+            try:
+                from app.services.epub_service import load_epub
+                return load_epub(job.file_path).author or "Tác giả gốc"
+            except Exception as e:
+                logger.warning(f"Không đọc được tên tác giả từ EPUB gốc: {e}")
+        return "Tác giả gốc"
+
+    @classmethod
+    def export_epub(cls, db: Session, job: TranslationJob) -> Path:
+        """Dựng file EPUB từ bản dịch trong DB. Chỉ mất khoảng một giây nên luôn dựng mới khi người dùng tải."""
+        text = "\n\n".join(c.translated_text for c in ChunkRepository.get_all_by_job(db, job.id) if c.translated_text)
+        source, cover, cover_is_first_page = source_service(job.file_path), None, True
+        try:
+            image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job.id
+            if not image_dir.exists():
+                source.extract_images(job.file_path, job.id)
+            cover = source.get_cover(job.file_path)
+            if is_epub(job.file_path):
+                from app.services.epub_service import load_epub
+                book = load_epub(job.file_path)
+                cover_is_first_page = book.pages[0].images == [book.cover]
+        except Exception as e:  # mất file gốc thì vẫn xuất được phần chữ
+            logger.warning(f"Không lấy được ảnh từ sách gốc cho Job {job.id}: {e}")
+        path = cls.epub_output_path(job.id)
+        EpubGeneratorService.generate(
+            cls.display_title(job.filename).title(), cls.book_author(job), text, str(path),
+            job_id=job.id, structured=is_epub(job.file_path), cover=cover,
+            cover_is_first_page=cover_is_first_page,
+        )
+        return path
+
+    @staticmethod
     def compile_final_document(db: Session, job: TranslationJob):
         """
         Tổng hợp tất cả các đoạn dịch đã lưu trong DB và xuất ra file HTML + PDF cuối cùng.
@@ -516,19 +570,21 @@ class TranslationManager:
             # Chuẩn hóa tên tiêu đề
             filename_no_ext = Path(job.filename).stem
             title = TranslationManager.display_title(job.filename).title()
-            author = "Tác giả gốc"
+            author = TranslationManager.book_author(job)
             
             # Đảm bảo hình ảnh được trích xuất (tự hồi phục cho các Job cũ hoặc khi tải lại)
             image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job.id
             if not image_dir.exists() or not any(image_dir.iterdir()):
                 try:
                     logger.info(f"Đang kiểm tra và trích xuất ảnh minh họa cho Job {job.id}...")
-                    PDFService.extract_images(job.file_path, job.id)
+                    source_service(job.file_path).extract_images(job.file_path, job.id)
                 except Exception as img_err:
                     logger.warning(f"Lỗi khi trích xuất hình ảnh bổ sung: {img_err}")
             
             # Sinh mã HTML (truyền job_id để chèn hình ảnh tương ứng với từng trang)
-            html_content = HTMLGeneratorService.generate_html(title, author, full_translation, job_id=job.id)
+            html_content = HTMLGeneratorService.generate_html(
+                title, author, full_translation, job_id=job.id, structured=is_epub(job.file_path)
+            )
             
             # Đường dẫn lưu file
             pdf_filename = f"translated_{job.id}.pdf"

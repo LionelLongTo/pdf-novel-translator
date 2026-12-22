@@ -2,8 +2,10 @@ from pydantic import BaseModel, Field
 from typing import List, Optional, Any
 from datetime import datetime
 
+from app.services.languages import LANGUAGE_PATTERN
+
 class GlossaryItemBase(BaseModel):
-    term_en: str = Field(..., description="Từ/tên riêng tiếng Anh")
+    term_en: str = Field(..., description="Từ/tên riêng trong ngôn ngữ gốc của sách")
     term_vi: str = Field(..., description="Bản dịch tiếng Việt đề xuất")
     description: Optional[str] = Field(None, description="Mô tả hoặc lưu ý xưng hô")
 
@@ -23,6 +25,7 @@ class JobSettingsUpdate(BaseModel):
     custom_instructions: Optional[str] = Field("", description="Hướng dẫn xưng hô bổ sung từ người dùng")
     translator_provider: Optional[str] = Field("openrouter", description="Nhà cung cấp dịch: openrouter, google, alibaba, antigravity, claude")
     translator_model: Optional[str] = Field("deepseek-v4-pro", description="Model dịch thuật")
+    source_language: Optional[str] = Field(None, pattern=LANGUAGE_PATTERN, description="Ngôn ngữ gốc của sách: en, fr, es, de, it, ru, nl, ja, zh (bỏ trống = giữ nguyên)")
     glossary: Optional[List[GlossaryItemBase]] = Field(None, description="Danh sách từ vựng tùy chỉnh")
 
 class JobCreateResponse(BaseModel):
@@ -33,6 +36,7 @@ class JobCreateResponse(BaseModel):
     estimated_cost: float
     estimated_time: int
     status: str
+    source_language: str = "en"  # ngôn ngữ nhận diện được
 
 class JobStatusResponse(BaseModel):
     id: str
@@ -48,6 +52,7 @@ class JobStatusResponse(BaseModel):
     custom_instructions: str
     translator_provider: str
     translator_model: str
+    source_language: Optional[str] = "en"
     running_summary: str
     error_message: Optional[str] = None
     created_at: datetime

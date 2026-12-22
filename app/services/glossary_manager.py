@@ -1,6 +1,6 @@
 from sqlalchemy.orm import Session
 from app.repositories import JobRepository, GlossaryRepository
-from app.services.pdf_service import PDFService
+from app.services.book_source import source_service
 from app.services.translator_service import TranslatorService
 from app.models import GlossaryItem
 from typing import List
@@ -27,11 +27,13 @@ class GlossaryManager:
         
         try:
             # 1. Trích xuất văn bản đầu sách
-            text = PDFService.extract_text_range(job.file_path, 1, scan_end_page)
+            text = source_service(job.file_path).extract_text_range(job.file_path, 1, scan_end_page)
             
             # 2. Gọi API để lấy gợi ý thuật ngữ dưới dạng JSON
             translator = TranslatorService()
-            suggestions_raw = translator.scan_glossary_suggestions(text, provider=job.translator_provider)
+            suggestions_raw = translator.scan_glossary_suggestions(
+                text, provider=job.translator_provider, source_language=job.source_language
+            )
             
             # 3. Dọn dẹp các gợi ý tự động cũ nếu có
             GlossaryRepository.clear_by_job(db, job_id, is_auto_suggested_only=True)

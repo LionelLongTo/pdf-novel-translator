@@ -50,6 +50,7 @@ class TranslationJob(Base):
     custom_instructions = Column(Text, default="") # các lưu ý khác từ người dùng
     translator_provider = Column(String(50), default="openrouter") # openrouter, google, alibaba, antigravity, claude
     translator_model = Column(String(100), default="deepseek-v4-pro")
+    source_language = Column(String(10), default="en") # ngôn ngữ gốc của sách: en, fr, es, de, it, ru, nl, ja, zh (xem app/services/languages.py)
 
     
     error_message = Column(Text, nullable=True)

@@ -35,7 +35,7 @@ def test_pdf_extraction():
         print("Đã tạo file test_novel.pdf thành công.")
         
     # Thử lấy thông tin PDF
-    info = PDFProcessor.get_pdf_info(str(test_pdf))
+    info = PDFProcessor.get_book_info(str(test_pdf))
     print(f"Tổng số trang: {info['total_pages']}")
     print(f"Ước lượng từ: {info['total_words']}")
     print(f"Ước lượng chi phí: ${info['estimated_cost']}")
