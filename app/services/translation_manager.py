@@ -9,7 +9,7 @@ import threading
 import time
 
 from app.config import settings
-from app.models import TranslationJob, TranslationChunk, GlossaryItem
+from app.models import TranslationJob, TranslationChunk, GlossaryItem, ReadingPosition
 from app.repositories import JobRepository, ChunkRepository, GlossaryRepository
 from app.services.book_source import source_service, is_epub
 from app.services.translator_service import TranslatorService, NonRetryableTranslationError
@@ -288,6 +288,7 @@ class TranslationManager:
         image_dir = Path(__file__).resolve().parent.parent / "resources" / "images" / job_id
         filename = job.filename
 
+        db.query(ReadingPosition).filter(ReadingPosition.job_id == job_id).delete()
         db.delete(job)  # cascade xóa chunks + glossary
         db.commit()
 

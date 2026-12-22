@@ -9,8 +9,9 @@ from typing import Optional, List
 
 from app.database import get_db
 from app.config import settings
-from app.schemas import JobCreateResponse, JobStatusResponse, JobSettingsUpdate
+from app.schemas import JobCreateResponse, JobStatusResponse, JobSettingsUpdate, ReadingPositionUpdate
 from app.repositories import JobRepository
+from app.services.reading_service import ReadingService
 from app.services.translation_manager import TranslationManager
 from app.services.book_source import SUPPORTED_EXTENSIONS, is_epub
 from app.models import TranslationJob
@@ -341,29 +342,28 @@ def download_html(job_id: str, db: Session = Depends(get_db)):
     )
 
 
-@router.get("/{job_id}/reader")
-def get_reader_content(job_id: str, db: Session = Depends(get_db)):
-    """
-    Nội dung cho chế độ đọc truyện: chỉ bản tiếng Việt, đã dựng thành đoạn văn / tiêu đề chương
-    (cùng logic với PDF: bỏ watermark, nối câu vắt trang, nhận tiêu đề chương). Dùng được cả khi đang dịch dở.
-    """
-    from app.models import TranslationChunk
-    from app.services.html_generator_service import HTMLGeneratorService
+def _existing_job(db: Session, job_id: str) -> TranslationJob:
     job = JobRepository.get_by_id(db, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy Job.")
-    chunks = db.query(TranslationChunk).filter(TranslationChunk.job_id == job_id).order_by(TranslationChunk.start_page.asc()).all()
-    done = [c for c in chunks if c.status == "completed" and c.translated_text]
-    blocks = HTMLGeneratorService.build_blocks(
-        "\n\n".join(c.translated_text for c in done), structured=is_epub(job.file_path)
-    )
-    return {
-        "job_id": job.id,
-        "title": TranslationManager.display_title(job.filename),
-        "translated_chunks": len(done),
-        "total_chunks": len(chunks),
-        "blocks": [{"type": kind, "text": value} for kind, value, _ in blocks if kind != "img"],
-    }
+    return job
+
+
+@router.get("/{job_id}/reader")
+def get_reader_content(job_id: str, db: Session = Depends(get_db)):
+    """Nội dung cho chế độ đọc truyện (chỉ bản tiếng Việt). Dùng được cả khi đang dịch dở."""
+    return ReadingService.content(db, _existing_job(db, job_id))
+
+
+@router.get("/{job_id}/position")
+def get_reading_position(job_id: str, db: Session = Depends(get_db)):
+    """Vị trí đọc gần nhất trên bất kỳ thiết bị nào (null nếu chưa đọc)."""
+    return ReadingService.get_position(db, _existing_job(db, job_id).id)
+
+
+@router.put("/{job_id}/position")
+def save_reading_position(job_id: str, update: ReadingPositionUpdate, db: Session = Depends(get_db)):
+    return ReadingService.save_position(db, _existing_job(db, job_id).id, update.index, update.percent, "pc")
 
 
 @router.delete("/{job_id}")

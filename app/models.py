@@ -85,6 +85,17 @@ class TranslationChunk(Base):
     # Relationships
     job = relationship("TranslationJob", back_populates="chunks")
 
+class ReadingPosition(Base):
+    """Vị trí đang đọc của mỗi cuốn, dùng chung cho máy tính và điện thoại."""
+    __tablename__ = "reading_positions"
+
+    job_id = Column(String(36), primary_key=True)
+    block_index = Column(Integer, nullable=False)  # đoạn thứ mấy trong nội dung chế độ đọc
+    percent = Column(Integer, default=0)
+    device = Column(String(10), nullable=False)  # pc, phone
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
+
 class GlossaryItem(Base):
     __tablename__ = "glossary_items"
 

@@ -22,6 +22,7 @@
 *   **🎭 Quản lý danh xưng & thuật ngữ (Glossary)**: Tự động quét đề xuất nhân vật chính trong 10 trang đầu. Hỗ trợ tùy chỉnh đại từ nhân xưng ("hắn", "nàng", "chàng", "gã", "y") cho từng nhân vật theo ý muốn.
 *   **🖼️ Bảo toàn hình ảnh minh họa tự động**: Tự động trích xuất các tệp ảnh minh họa từ PDF gốc bằng PyMuPDF và tái định vị nhúng vào đúng trang tương ứng trên bản dịch PDF.
 *   **🎨 Định dạng sách A5 Literary**: Biên dịch PDF tự động sử dụng `xhtml2pdf` kết hợp phông chữ Lora Google Fonts mang đậm phong cách văn học cổ điển, căn lề justify chuẩn mực.
+*   **📱 Đọc trên điện thoại**: Bấm "Đọc trên điện thoại" và quét mã QR để đọc các cuốn đã dịch trên trình duyệt điện thoại cùng Wi-Fi, vị trí đọc đồng bộ với máy tính. Trang này chạy ở cổng riêng (`PHONE_PORT`, mặc định 8090), chỉ cho đọc và cần mã truy cập; mặc định tắt.
 *   **⚙️ Bản vá khóa file tạm Windows**: Tích hợp Monkey-Patch xử lý triệt để lỗi xung đột file tạm `TTFError: Can't open file` trên hệ điều hành Windows.
 *   **🛡️ Ép buộc dùng BYOK (Bảo vệ credit OpenRouter)**: Thiết lập cấu hình `allow_fallbacks=False` mặc định giúp khóa cứng kết nối, không cho tự động chuyển sang luồng trả phí OpenRouter khi key cá nhân bị rate-limit.
 *   **🔄 Tự khôi phục & Tiếp tục dịch (Resume/Self-healing)**: Cho phép dừng tiến trình và tiếp tục dịch cuốn chiếu page-by-page. Hỗ trợ API `/reset` để dịch lại một vài phân đoạn trang mong muốn sau khi sửa đổi glossary.

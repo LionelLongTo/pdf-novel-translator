@@ -38,6 +38,10 @@ class JobCreateResponse(BaseModel):
     status: str
     source_language: str = "en"  # ngôn ngữ nhận diện được
 
+class ReadingPositionUpdate(BaseModel):
+    index: int = Field(..., ge=0, le=1_000_000, description="Đoạn đang đọc (thứ tự trong nội dung chế độ đọc)")
+    percent: int = Field(0, ge=0, le=100)
+
 class JobStatusResponse(BaseModel):
     id: str
     filename: str
