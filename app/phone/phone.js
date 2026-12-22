@@ -48,7 +48,8 @@ async function showLibrary() {
       }
       const card = el('div', { className: `book ${b.finished ? '' : 'partial'}` }, open);
       if (b.finished) {
-        card.append(el('a', { className: 'book-epub', href: `api/books/${b.id}/epub`, textContent: 'EPUB', ariaLabel: `Tải EPUB ${b.title}` }));
+        card.append(el('div', { className: 'book-files' }, ...['PDF', 'EPUB'].map((kind) =>
+          el('a', { href: `api/books/${b.id}/${kind.toLowerCase()}`, textContent: `↓ ${kind}`, ariaLabel: `Tải ${kind} ${b.title}` }))));
       }
       return card;
     }));

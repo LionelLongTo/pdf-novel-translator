@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 from fastapi import BackgroundTasks
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 import logging
 import os
 import re
@@ -28,6 +29,8 @@ class TranslationManager:
     _active_lock = threading.Lock()
     # Khóa cho việc xếp hàng / lấy job từ hàng đợi (tránh chạy quá số cuốn cho phép)
     _queue_lock = threading.RLock()
+    # Mỗi lúc chỉ dựng một file PDF
+    _pdf_lock = threading.Lock()
     # Tốc độ đo được của từng job trong lần chạy hiện tại: {job_id: {"sec_per_page": x, "samples": n}}
     _job_speed: dict = {}
 
@@ -557,6 +560,29 @@ class TranslationManager:
             cover_is_first_page=cover_is_first_page,
         )
         return path
+
+    @classmethod
+    def ensure_pdf(cls, db: Session, job: TranslationJob, force: bool = False) -> Optional[Path]:
+        """File PDF bản dịch; dựng lại nếu bị thiếu, rỗng hoặc force=True. Trả về None nếu chưa có được."""
+        def existing() -> Optional[Path]:
+            path = Path(job.output_pdf_path) if job.output_pdf_path else None
+            return path if path and path.exists() and path.stat().st_size > 0 else None
+
+        # Máy tính và điện thoại cùng tải một lúc: chỉ dựng một lần, bên kia chờ rồi dùng luôn
+        with cls._pdf_lock:
+            db.refresh(job)
+            path = existing()
+            finished = job.status == "completed" or (job.progress or 0) >= 100
+            if finished and (force or not path):
+                logger.info(f"Đang dựng file PDF cho Job {job.id} (force={force})...")
+                if path:
+                    try:
+                        path.unlink()  # tránh trả về bản cũ nếu dựng lại bị lỗi
+                    except OSError as e:
+                        logger.warning(f"Không xóa được file PDF cũ {path}: {e}")
+                cls.compile_final_document(db, job)
+                path = existing()
+            return path
 
     @staticmethod
     def compile_final_document(db: Session, job: TranslationJob):

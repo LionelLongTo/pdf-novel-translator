@@ -20,7 +20,9 @@ button, a.btn { font: inherit; color: inherit; background: none; border: 0; text
 .book-open span { font-size: 14px; color: var(--soft); }
 .meter { height: 4px; margin-top: 8px; background: var(--line); border-radius: 2px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--rust); }
-.book-epub { display: flex; align-items: center; padding: 0 16px; border-left: 1px solid var(--line); color: var(--fg); font-size: 14px; font-weight: 600; text-decoration: none; }
+.book-files { display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+.book-files a { flex: 1; display: grid; place-items: center; min-width: 84px; min-height: 48px; color: var(--fg); font-size: 14px; font-weight: 600; text-decoration: none; }
+.book-files a + a { border-top: 1px solid var(--line); }
 .message { padding: 48px 16px; text-align: center; color: var(--soft); }
 .message button { display: block; margin: 16px auto 0; padding: 12px 24px; background: var(--navy); color: #fff; border-radius: 3px; }
 

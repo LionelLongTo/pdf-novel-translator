@@ -2,7 +2,7 @@
 Trang đọc truyện cho điện thoại trong cùng Wi-Fi.
 
 Chạy thành một server riêng (cổng PHONE_PORT, mở ra mạng nội bộ), tách khỏi API chính (chỉ nghe ở máy này):
-điện thoại chỉ xem được sách đã dịch, tải EPUB và lưu vị trí đọc; không xóa, tải lên hay bắt đầu dịch được.
+điện thoại chỉ xem được sách đã dịch, tải PDF/EPUB và lưu vị trí đọc; không xóa, tải lên hay bắt đầu dịch được.
 Muốn vào phải có mã bí mật nằm trong mã QR (sau lần đầu lưu vào cookie). Mặc định tắt, bật trên giao diện.
 """
 import logging
@@ -107,6 +107,14 @@ def get_position(job=Depends(_job), db: Session = Depends(get_db)):
 @phone_app.put("/api/books/{job_id}/position")
 def put_position(update: ReadingPositionUpdate, job=Depends(_job), db: Session = Depends(get_db)):
     return ReadingService.save_position(db, job.id, update.index, update.percent, "phone")
+
+
+@phone_app.get("/api/books/{job_id}/pdf")
+def download_pdf(job=Depends(_job), db: Session = Depends(get_db)):
+    path = TranslationManager.ensure_pdf(db, job)
+    if not path:
+        raise HTTPException(status_code=400, detail="Sách chưa dịch xong hoặc chưa tạo được file PDF.")
+    return FileResponse(str(path), media_type="application/pdf", filename=f"dich_{Path(job.filename).stem}.pdf")
 
 
 @phone_app.get("/api/books/{job_id}/epub")

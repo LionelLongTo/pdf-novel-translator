@@ -252,47 +252,16 @@ def get_job_chunks(job_id: str, db: Session = Depends(get_db)):
 def download_pdf(job_id: str, force: bool = False, db: Session = Depends(get_db)):
     """
     Tải file PDF kết quả sau khi dịch hoàn tất.
-    Tự động biên dịch lại nếu file PDF vật lý chưa tồn tại (ví dụ do lỗi thư viện ở lần chạy trước) hoặc truyền force=True.
+    Tự động biên dịch lại nếu file PDF bị thiếu, rỗng (0kb) hoặc truyền force=True.
     """
-    job = JobRepository.get_by_id(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Không tìm thấy Job.")
-        
-    # Kiểm tra sự tồn tại của file PDF và đảm bảo dung lượng file lớn hơn 0 bytes (không bị lỗi 0kb)
-    pdf_path_obj = Path(job.output_pdf_path) if job.output_pdf_path else None
-    pdf_exists = pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size > 0
-    
-    # Cơ chế tự động hồi phục: Nếu dịch xong 100% nhưng file PDF bị thiếu, rỗng (0kb), hoặc nhận cờ force=True
-    if (force or not pdf_exists or (pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size == 0)) and (job.status == "completed" or (job.progress or 0) >= 100):
-        logger.info(f"Phát hiện file PDF bị thiếu, lỗi 0kb hoặc yêu cầu biên dịch lại (force={force}) cho Job {job_id}. Đang tiến hành biên dịch tự động lại...")
-        try:
-            # Xóa file cũ nếu có để tránh xung đột ghi đè
-            if pdf_path_obj and pdf_path_obj.exists():
-                try:
-                    os.remove(pdf_path_obj)
-                except:
-                    pass
-            # Biên dịch lại (sử dụng xhtml2pdf mới được cải đặt)
-            TranslationManager.compile_final_document(db, job)
-            db.commit()
-            
-            # Cập nhật lại trạng thái file
-            pdf_path_obj = Path(job.output_pdf_path) if job.output_pdf_path else None
-            pdf_exists = pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size > 0
-        except Exception as e:
-            logger.error(f"Lỗi tự động biên dịch lại PDF: {e}")
-            
-    if not pdf_exists:
+    job = _existing_job(db, job_id)
+    path = TranslationManager.ensure_pdf(db, job, force=force)
+    if not path:
         raise HTTPException(
-            status_code=400, 
+            status_code=400,
             detail="File PDF bản dịch chưa sẵn sàng hoặc gặp lỗi trong quá trình biên dịch."
         )
-        
-    return FileResponse(
-        path=job.output_pdf_path,
-        media_type="application/pdf",
-        filename=f"dich_{Path(job.filename).stem}.pdf"
-    )
+    return FileResponse(str(path), media_type="application/pdf", filename=f"dich_{Path(job.filename).stem}.pdf")
 
 
 @router.get("/{job_id}/download/epub")
