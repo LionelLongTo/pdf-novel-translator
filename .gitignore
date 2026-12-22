@@ -28,6 +28,7 @@ translated_*.pdf
 translated_*.html
 *.pdf
 *.html
+!app/phone/index.html
 
 # Database files
 *.db
