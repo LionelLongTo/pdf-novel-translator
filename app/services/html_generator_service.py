@@ -469,6 +469,7 @@ class HTMLGeneratorService:
 
     @classmethod
     def generate_html(cls, title: str, author: str, translated_text: str, job_id: str = None, structured: bool = False) -> str:
+        title, author = html.escape(title), html.escape(author)
         body_content = cls._text_to_html_paragraphs(translated_text, job_id, structured)
         font_paths = cls.get_font_paths()
         

@@ -3,6 +3,8 @@ Cài đặt lúc chạy được lưu ra file JSON (không cần database):
 - max_concurrent_jobs: số cuốn được dịch cùng lúc, phần còn lại xếp hàng đợi.
 - provider_speed: tốc độ dịch đo được của từng provider/model (giây cho mỗi trang),
   dùng để ước tính thời gian còn lại.
+- phone_enabled, phone_key: trang đọc trên điện thoại có bật không và mã truy cập của nó.
+- shelf: cách xếp tủ sách, [{id, name, books: [mã sách]}] từ tầng trên xuống.
 """
 import json
 import logging
@@ -40,6 +42,17 @@ def _save() -> None:
         settings.RUNTIME_SETTINGS_FILE.write_text(json.dumps(_cache, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:
         logger.warning(f"Không ghi được {settings.RUNTIME_SETTINGS_FILE}: {e}")
+
+
+def get_value(name: str):
+    with _lock:
+        return _load().get(name)
+
+
+def set_value(name: str, value) -> None:
+    with _lock:
+        _load()[name] = value
+        _save()
 
 
 def get_max_concurrent() -> int:

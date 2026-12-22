@@ -12,6 +12,9 @@ class TranslationJob(Base):
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
     filename = Column(String(255), nullable=False)
+    # Tên sách / tác giả do người dùng tự sửa; bỏ trống = tự nhận từ file gốc (xem app/services/book_info.py)
+    title = Column(String(255), nullable=True)
+    author = Column(String(255), nullable=True)
     _file_path = Column("file_path", String(512), nullable=False)
     _output_pdf_path = Column("output_pdf_path", String(512), nullable=True)
     
@@ -84,6 +87,17 @@ class TranslationChunk(Base):
 
     # Relationships
     job = relationship("TranslationJob", back_populates="chunks")
+
+class ReadingPosition(Base):
+    """Vị trí đang đọc của mỗi cuốn, dùng chung cho máy tính và điện thoại."""
+    __tablename__ = "reading_positions"
+
+    job_id = Column(String(36), primary_key=True)
+    block_index = Column(Integer, nullable=False)  # đoạn thứ mấy trong nội dung chế độ đọc
+    percent = Column(Integer, default=0)
+    device = Column(String(10), nullable=False)  # pc, phone
+    updated_at = Column(DateTime, default=datetime.utcnow)
+
 
 class GlossaryItem(Base):
     __tablename__ = "glossary_items"

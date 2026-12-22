@@ -54,6 +54,8 @@ class Settings:
     
     HOST: str = os.getenv("HOST", "127.0.0.1")
     PORT: int = int(os.getenv("PORT", "8000"))
+    # Cổng của trang đọc trên điện thoại (chỉ mở khi bật tính năng này trên giao diện)
+    PHONE_PORT: int = int(os.getenv("PHONE_PORT", "8090"))
     DEBUG: bool = os.getenv("DEBUG", "True").lower() in ("true", "1", "yes")
 
 settings = Settings()

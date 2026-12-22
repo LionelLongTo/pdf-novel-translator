@@ -9,14 +9,38 @@ from typing import Optional, List
 
 from app.database import get_db
 from app.config import settings
-from app.schemas import JobCreateResponse, JobStatusResponse, JobSettingsUpdate
+from app.schemas import JobCreateResponse, JobStatusResponse, JobSettingsUpdate, ReadingPositionUpdate, BookDetailsUpdate, SpineColors
 from app.repositories import JobRepository
+from app.services import book_info
+from app.services.reading_service import ReadingService
 from app.services.translation_manager import TranslationManager
 from app.services.book_source import SUPPORTED_EXTENSIONS, is_epub
-from app.models import TranslationJob
+from app.models import ReadingPosition, TranslationJob
 
 router = APIRouter(prefix="/translate", tags=["translate"])
 logger = logging.getLogger(__name__)
+
+
+def _job_response(db: Session, job: TranslationJob, positions: Optional[dict] = None) -> JobStatusResponse:
+    """positions: {job_id: ReadingPosition} đã tải sẵn, để danh sách sách không phải truy vấn từng cuốn."""
+    response = JobStatusResponse.from_orm(job)
+    if job.output_pdf_path:
+        response.has_pdf = Path(job.output_pdf_path).exists()
+        response.has_html = Path(job.output_pdf_path).with_suffix('.html').exists()
+    response.is_running = TranslationManager.is_job_running(job.id)
+    response.display_name = book_info.book_title(job)
+    response.author = book_info.book_author(job)
+    shelf = book_info.shelf_info_if_ready(job.id)
+    if shelf:
+        response.cover_ratio = shelf["cover_ratio"]
+        response.spine = SpineColors(**shelf["spine"])
+    position = positions.get(job.id) if positions is not None else db.get(ReadingPosition, job.id)
+    if position:
+        response.read_percent = position.percent
+        response.last_read_at = position.updated_at
+    TranslationManager.fill_runtime_fields(db, job, response)
+    return response
+
 
 @router.get("/", response_model=List[JobStatusResponse])
 def list_jobs(db: Session = Depends(get_db)):
@@ -24,21 +48,9 @@ def list_jobs(db: Session = Depends(get_db)):
     Lấy danh sách tất cả các Job dịch thuật.
     """
     jobs = db.query(TranslationJob).order_by(TranslationJob.created_at.desc()).all()
-    result = []
-    for job in jobs:
-        has_pdf = False
-        has_html = False
-        if job.output_pdf_path:
-            has_pdf = Path(job.output_pdf_path).exists()
-            has_html = Path(job.output_pdf_path).with_suffix('.html').exists()
-        response = JobStatusResponse.from_orm(job)
-        response.has_pdf = has_pdf
-        response.has_html = has_html
-        response.is_running = TranslationManager.is_job_running(job.id)
-        response.display_name = TranslationManager.display_title(job.filename)
-        TranslationManager.fill_runtime_fields(db, job, response)
-        result.append(response)
-    return result
+    book_info.prepare_in_background(jobs)
+    positions = {p.job_id: p for p in db.query(ReadingPosition)}
+    return [_job_response(db, job, positions) for job in jobs]
 
 
 @router.post("/upload", response_model=JobCreateResponse)
@@ -95,19 +107,7 @@ def start_translation(
     try:
         job = TranslationManager.start_translation_job(db, job_id, settings_update, background_tasks)
         
-        has_pdf = False
-        has_html = False
-        if job.output_pdf_path:
-            has_pdf = Path(job.output_pdf_path).exists()
-            has_html = Path(job.output_pdf_path).with_suffix('.html').exists()
-            
-        response = JobStatusResponse.from_orm(job)
-        response.has_pdf = has_pdf
-        response.has_html = has_html
-        response.is_running = TranslationManager.is_job_running(job.id)
-        response.display_name = TranslationManager.display_title(job.filename)
-        TranslationManager.fill_runtime_fields(db, job, response)
-        return response
+        return _job_response(db, job)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -161,19 +161,7 @@ def update_job_settings(
     db.commit()
     db.refresh(job)
     
-    has_pdf = False
-    has_html = False
-    if job.output_pdf_path:
-        has_pdf = Path(job.output_pdf_path).exists()
-        has_html = Path(job.output_pdf_path).with_suffix('.html').exists()
-        
-    response = JobStatusResponse.from_orm(job)
-    response.has_pdf = has_pdf
-    response.has_html = has_html
-    response.is_running = TranslationManager.is_job_running(job.id)
-    response.display_name = TranslationManager.display_title(job.filename)
-    TranslationManager.fill_runtime_fields(db, job, response)
-    return response
+    return _job_response(db, job)
 
 
 @router.post("/{job_id}/pause", response_model=JobStatusResponse)
@@ -184,19 +172,7 @@ def pause_translation(job_id: str, db: Session = Depends(get_db)):
     try:
         job = TranslationManager.pause_translation_job(db, job_id)
         
-        has_pdf = False
-        has_html = False
-        if job.output_pdf_path:
-            has_pdf = Path(job.output_pdf_path).exists()
-            has_html = Path(job.output_pdf_path).with_suffix('.html').exists()
-            
-        response = JobStatusResponse.from_orm(job)
-        response.has_pdf = has_pdf
-        response.has_html = has_html
-        response.is_running = TranslationManager.is_job_running(job.id)
-        response.display_name = TranslationManager.display_title(job.filename)
-        TranslationManager.fill_runtime_fields(db, job, response)
-        return response
+        return _job_response(db, job)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -210,19 +186,7 @@ def get_job_status(job_id: str, db: Session = Depends(get_db)):
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy Job.")
         
-    has_pdf = False
-    has_html = False
-    if job.output_pdf_path:
-        has_pdf = Path(job.output_pdf_path).exists()
-        has_html = Path(job.output_pdf_path).with_suffix('.html').exists()
-        
-    response = JobStatusResponse.from_orm(job)
-    response.has_pdf = has_pdf
-    response.has_html = has_html
-    response.is_running = TranslationManager.is_job_running(job.id)
-    response.display_name = TranslationManager.display_title(job.filename)
-    TranslationManager.fill_runtime_fields(db, job, response)
-    return response
+    return _job_response(db, job)
 
 
 @router.get("/{job_id}/chunks")
@@ -251,47 +215,16 @@ def get_job_chunks(job_id: str, db: Session = Depends(get_db)):
 def download_pdf(job_id: str, force: bool = False, db: Session = Depends(get_db)):
     """
     Tải file PDF kết quả sau khi dịch hoàn tất.
-    Tự động biên dịch lại nếu file PDF vật lý chưa tồn tại (ví dụ do lỗi thư viện ở lần chạy trước) hoặc truyền force=True.
+    Tự động biên dịch lại nếu file PDF bị thiếu, rỗng (0kb) hoặc truyền force=True.
     """
-    job = JobRepository.get_by_id(db, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Không tìm thấy Job.")
-        
-    # Kiểm tra sự tồn tại của file PDF và đảm bảo dung lượng file lớn hơn 0 bytes (không bị lỗi 0kb)
-    pdf_path_obj = Path(job.output_pdf_path) if job.output_pdf_path else None
-    pdf_exists = pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size > 0
-    
-    # Cơ chế tự động hồi phục: Nếu dịch xong 100% nhưng file PDF bị thiếu, rỗng (0kb), hoặc nhận cờ force=True
-    if (force or not pdf_exists or (pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size == 0)) and (job.status == "completed" or (job.progress or 0) >= 100):
-        logger.info(f"Phát hiện file PDF bị thiếu, lỗi 0kb hoặc yêu cầu biên dịch lại (force={force}) cho Job {job_id}. Đang tiến hành biên dịch tự động lại...")
-        try:
-            # Xóa file cũ nếu có để tránh xung đột ghi đè
-            if pdf_path_obj and pdf_path_obj.exists():
-                try:
-                    os.remove(pdf_path_obj)
-                except:
-                    pass
-            # Biên dịch lại (sử dụng xhtml2pdf mới được cải đặt)
-            TranslationManager.compile_final_document(db, job)
-            db.commit()
-            
-            # Cập nhật lại trạng thái file
-            pdf_path_obj = Path(job.output_pdf_path) if job.output_pdf_path else None
-            pdf_exists = pdf_path_obj and pdf_path_obj.exists() and pdf_path_obj.stat().st_size > 0
-        except Exception as e:
-            logger.error(f"Lỗi tự động biên dịch lại PDF: {e}")
-            
-    if not pdf_exists:
+    job = _existing_job(db, job_id)
+    path = TranslationManager.ensure_pdf(db, job, force=force)
+    if not path:
         raise HTTPException(
-            status_code=400, 
+            status_code=400,
             detail="File PDF bản dịch chưa sẵn sàng hoặc gặp lỗi trong quá trình biên dịch."
         )
-        
-    return FileResponse(
-        path=job.output_pdf_path,
-        media_type="application/pdf",
-        filename=f"dich_{Path(job.filename).stem}.pdf"
-    )
+    return FileResponse(str(path), media_type="application/pdf", filename=f"dich_{Path(job.filename).stem}.pdf")
 
 
 @router.get("/{job_id}/download/epub")
@@ -341,29 +274,50 @@ def download_html(job_id: str, db: Session = Depends(get_db)):
     )
 
 
-@router.get("/{job_id}/reader")
-def get_reader_content(job_id: str, db: Session = Depends(get_db)):
-    """
-    Nội dung cho chế độ đọc truyện: chỉ bản tiếng Việt, đã dựng thành đoạn văn / tiêu đề chương
-    (cùng logic với PDF: bỏ watermark, nối câu vắt trang, nhận tiêu đề chương). Dùng được cả khi đang dịch dở.
-    """
-    from app.models import TranslationChunk
-    from app.services.html_generator_service import HTMLGeneratorService
+def _existing_job(db: Session, job_id: str) -> TranslationJob:
     job = JobRepository.get_by_id(db, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy Job.")
-    chunks = db.query(TranslationChunk).filter(TranslationChunk.job_id == job_id).order_by(TranslationChunk.start_page.asc()).all()
-    done = [c for c in chunks if c.status == "completed" and c.translated_text]
-    blocks = HTMLGeneratorService.build_blocks(
-        "\n\n".join(c.translated_text for c in done), structured=is_epub(job.file_path)
+    return job
+
+
+@router.get("/{job_id}/cover")
+def get_cover(job_id: str, db: Session = Depends(get_db)):
+    """Ảnh bìa thu nhỏ để bày lên kệ."""
+    job = _existing_job(db, job_id)
+    if not book_info.shelf_info(job)["cover_ratio"]:
+        raise HTTPException(status_code=404, detail="Sách này không có ảnh bìa.")
+    return FileResponse(
+        str(book_info.cover_path(job.id)), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"}
     )
-    return {
-        "job_id": job.id,
-        "title": TranslationManager.display_title(job.filename),
-        "translated_chunks": len(done),
-        "total_chunks": len(chunks),
-        "blocks": [{"type": kind, "text": value} for kind, value, _ in blocks if kind != "img"],
-    }
+
+
+@router.put("/{job_id}/details", response_model=JobStatusResponse)
+def update_book_details(job_id: str, update: BookDetailsUpdate, db: Session = Depends(get_db)):
+    """Sửa tên sách và tác giả. Ô bỏ trống quay về giá trị tự nhận từ file gốc."""
+    job = _existing_job(db, job_id)
+    job.title = update.title.strip() or None
+    job.author = update.author.strip() or None
+    db.commit()
+    db.refresh(job)
+    return _job_response(db, job)
+
+
+@router.get("/{job_id}/reader")
+def get_reader_content(job_id: str, db: Session = Depends(get_db)):
+    """Nội dung cho chế độ đọc truyện (chỉ bản tiếng Việt). Dùng được cả khi đang dịch dở."""
+    return ReadingService.content(db, _existing_job(db, job_id))
+
+
+@router.get("/{job_id}/position")
+def get_reading_position(job_id: str, db: Session = Depends(get_db)):
+    """Vị trí đọc gần nhất trên bất kỳ thiết bị nào (null nếu chưa đọc)."""
+    return ReadingService.get_position(db, _existing_job(db, job_id).id)
+
+
+@router.put("/{job_id}/position")
+def save_reading_position(job_id: str, update: ReadingPositionUpdate, db: Session = Depends(get_db)):
+    return ReadingService.save_position(db, _existing_job(db, job_id).id, update.index, update.percent, "pc")
 
 
 @router.delete("/{job_id}")
@@ -432,16 +386,4 @@ def reset_job_translation(
     db.commit()
     db.refresh(job)
     
-    has_pdf = False
-    has_html = False
-    if job.output_pdf_path:
-        has_pdf = Path(job.output_pdf_path).exists()
-        has_html = Path(job.output_pdf_path).with_suffix('.html').exists()
-        
-    response = JobStatusResponse.from_orm(job)
-    response.has_pdf = has_pdf
-    response.has_html = has_html
-    response.is_running = TranslationManager.is_job_running(job.id)
-    response.display_name = TranslationManager.display_title(job.filename)
-    TranslationManager.fill_runtime_fields(db, job, response)
-    return response
+    return _job_response(db, job)
