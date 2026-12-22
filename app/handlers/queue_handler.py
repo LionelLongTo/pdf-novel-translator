@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.services import runtime_settings
 from app.services.translation_manager import TranslationManager
 
@@ -19,6 +20,8 @@ def _state():
         "min": runtime_settings.MIN_CONCURRENT,
         "max": runtime_settings.MAX_CONCURRENT,
         "provider_speed": runtime_settings.all_speeds(),
+        # Model trong .env, dùng khi người dùng chưa chọn model
+        "default_models": {"openrouter": settings.OPENROUTER_MODEL, "google": settings.GEMINI_MODEL},
     }
 
 

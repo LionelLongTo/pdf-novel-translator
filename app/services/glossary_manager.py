@@ -32,7 +32,7 @@ class GlossaryManager:
             # 2. Gọi API để lấy gợi ý thuật ngữ dưới dạng JSON
             translator = TranslatorService()
             suggestions_raw = translator.scan_glossary_suggestions(
-                text, provider=job.translator_provider, source_language=job.source_language
+                text, provider=job.translator_provider, model=job.translator_model, source_language=job.source_language
             )
             
             # 3. Dọn dẹp các gợi ý tự động cũ nếu có

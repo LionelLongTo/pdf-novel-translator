@@ -111,7 +111,20 @@ class TranslatorService:
             logger.error(f"Thất bại hoàn toàn khi phân giải JSON. Nội dung thô: {response_text}")
             raise e
 
-    def _call_gemini_api(self, system_prompt: str, user_content: str, json_mode: bool = False) -> str:
+    @staticmethod
+    def _resolve_openrouter_model(model: Optional[str]) -> str:
+        """Model của OpenRouter có dạng 'hãng/model'; tên khác (model của cổng dịch khác) thì lấy từ .env."""
+        return model if model and "/" in model else settings.OPENROUTER_MODEL
+
+    @staticmethod
+    def _resolve_gemini_model(model: Optional[str]) -> str:
+        """Chỉ dùng model của job nếu là model Gemini API (không phải slug của agy như 'gemini-4-neon-medium')."""
+        is_agy_slug = bool(model) and model.endswith(("-low", "-medium", "-high", "-xhigh"))
+        if model and model.startswith("gemini-") and not is_agy_slug:
+            return model
+        return settings.GEMINI_MODEL
+
+    def _call_gemini_api(self, system_prompt: str, user_content: str, json_mode: bool = False, model: Optional[str] = None) -> str:
         """
         Gọi trực tiếp Google Gemini API sử dụng cơ chế xoay vòng 5 API key.
         - Nếu lỗi 429: Chuyển ngay sang key kế tiếp.
@@ -133,7 +146,7 @@ class TranslatorService:
             try:
                 logger.info(f"Đang gọi Gemini API sử dụng Key số {idx+1}/{num_keys}...")
                 
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{self._resolve_gemini_model(model)}:generateContent?key={api_key}"
                 
                 payload = {
                     "contents": [
@@ -156,8 +169,8 @@ class TranslatorService:
                 if generation_config:
                     payload["generationConfig"] = generation_config
 
-                # Gọi request đồng bộ bằng httpx với timeout 60s
-                with httpx.Client(timeout=60.0) as client:
+                # Model lớn dịch một phần dài có thể mất vài phút
+                with httpx.Client(timeout=300.0) as client:
                     response = client.post(url, json=payload)
                     response.raise_for_status()
                     
@@ -182,7 +195,7 @@ class TranslatorService:
                 
         raise RuntimeError("TẤT CẢ các API Key Gemini được thử đều gặp lỗi và không thể hoàn thành yêu cầu.")
 
-    def _call_openrouter_api(self, system_prompt: str, user_content: str, json_mode: bool = False) -> str:
+    def _call_openrouter_api(self, system_prompt: str, user_content: str, json_mode: bool = False, model: Optional[str] = None) -> str:
         """
         Gọi OpenRouter API sử dụng client cấu hình mặc định.
         """
@@ -199,7 +212,7 @@ class TranslatorService:
             response_format = {"type": "json_object"}
             
         response = self.client.chat.completions.create(
-            model=self.model,
+            model=self._resolve_openrouter_model(model),
             messages=messages,
             response_format=response_format,
             temperature=0.2 if json_mode else 0.3,
@@ -550,7 +563,8 @@ Introductory Text:
                     content = self._call_gemini_api(
                         system_prompt="",
                         user_content=prompt,
-                        json_mode=True
+                        json_mode=True,
+                        model=model
                     )
                     parsed = self._clean_and_parse_json(content)
                     return parsed.get("glossary", [])
@@ -660,7 +674,7 @@ Introductory Text:
             try:
                 logger.info(f"Đang quét Glossary từ OpenRouter (Lượt thử {attempt+1}/{max_retries})...")
                 response = self.client.chat.completions.create(
-                    model=self.model,
+                    model=self._resolve_openrouter_model(model),
                     messages=[{"role": "user", "content": prompt}],
                     response_format={"type": "json_object"},
                     temperature=0.2,
@@ -758,6 +772,7 @@ Output format: You MUST respond in plain text using the following exact structur
                     content = self._call_gemini_api(
                         system_prompt=system_prompt,
                         user_content=user_content,
+                        model=translator_model,
                         json_mode=False
                     )
                 except Exception as e:
@@ -818,7 +833,8 @@ Output format: You MUST respond in plain text using the following exact structur
             else:
                 content = self._call_openrouter_api(
                     system_prompt=system_prompt,
-                    user_content=user_content
+                    user_content=user_content,
+                    model=translator_model
                 )
 
             # Parse text bằng tag ranh giới; raise TranslationRefusedError nếu phản hồi không phải bản dịch
