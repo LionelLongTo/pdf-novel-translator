@@ -1,7 +1,13 @@
+import threading
+import time
+
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 import logging
+from sqlalchemy import inspect, text
+from sqlalchemy.exc import OperationalError
 
 from app.database import engine, Base
 from app.config import settings
@@ -17,52 +23,68 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Tạo bảng cơ sở dữ liệu SQLite nếu chưa tồn tại
-try:
+# Đã kết nối và nâng cấp xong cơ sở dữ liệu chưa (khi chưa xong, API trả lỗi 503 rõ ràng thay vì treo)
+db_ready = threading.Event()
+DB_RETRY_SECONDS = 10
+
+# Các cột được thêm sau này, để nâng cấp cơ sở dữ liệu cũ (SQLite / PostgreSQL)
+ADDED_COLUMNS = {
+    "translator_provider": "VARCHAR(50) DEFAULT 'openrouter'",
+    "translator_model": "VARCHAR(100) DEFAULT 'deepseek-v4-pro'",
+    "source_language": "VARCHAR(10) DEFAULT 'en'",
+    "queued_at": "TIMESTAMP NULL",
+}
+
+
+def init_database():
+    """Tạo bảng nếu chưa có và thêm các cột còn thiếu. Báo lỗi nếu không kết nối được."""
     logger.info("Đang khởi tạo các bảng cơ sở dữ liệu...")
     Base.metadata.create_all(bind=engine)
-    
-    # Tự động nâng cấp schema cho các cơ sở dữ liệu cũ (SQLite / PostgreSQL)
-    try:
-        from sqlalchemy import inspect, text
-        inspector = inspect(engine)
-        columns = [col["name"] for col in inspector.get_columns("translation_jobs")]
-        if "translator_provider" not in columns:
-            logger.info("Đang thực hiện nâng cấp database: thêm cột translator_provider vào bảng translation_jobs...")
-            with engine.connect() as conn:
-                conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN translator_provider VARCHAR(50) DEFAULT 'openrouter';"))
-                conn.commit()
-            logger.info("Nâng cấp database thành công.")
-        if "source_language" not in columns:
-            logger.info("Đang thực hiện nâng cấp database: thêm cột source_language vào bảng translation_jobs...")
-            with engine.connect() as conn:
-                conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN source_language VARCHAR(10) DEFAULT 'en';"))
-                conn.commit()
-            logger.info("Nâng cấp database thành công.")
-        if "queued_at" not in columns:
-            logger.info("Đang thực hiện nâng cấp database: thêm cột queued_at vào bảng translation_jobs...")
-            with engine.connect() as conn:
-                conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN queued_at TIMESTAMP NULL;"))
-                conn.commit()
-            logger.info("Nâng cấp database thành công.")
-        if "translator_model" not in columns:
-            logger.info("Đang thực hiện nâng cấp database: thêm cột translator_model vào bảng translation_jobs...")
-            with engine.connect() as conn:
-                conn.execute(text("ALTER TABLE translation_jobs ADD COLUMN translator_model VARCHAR(100) DEFAULT 'deepseek-v4-pro';"))
-                conn.commit()
-            logger.info("Nâng cấp database thành công.")
-    except Exception as e:
-        logger.warning(f"Lỗi khi kiểm tra/nâng cấp schema database: {e}")
-
+    columns = {col["name"] for col in inspect(engine).get_columns("translation_jobs")}
+    for name, definition in ADDED_COLUMNS.items():
+        if name not in columns:
+            logger.info(f"Đang nâng cấp database: thêm cột {name} vào bảng translation_jobs...")
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE translation_jobs ADD COLUMN {name} {definition}"))
+    db_ready.set()
     logger.info("Khởi tạo cơ sở dữ liệu thành công.")
-except Exception as e:
-    logger.error(f"Lỗi khi khởi tạo cơ sở dữ liệu: {e}")
+
+
+def connect_database_and_resume_queue():
+    """Thử kết nối tới khi được (mạng chập chờn), rồi cho các cuốn đang chờ trong hàng đợi chạy tiếp."""
+    from app.services.translation_manager import TranslationManager
+    while not db_ready.is_set():
+        try:
+            init_database()
+        except Exception as e:
+            logger.error(f"Chưa kết nối được cơ sở dữ liệu, thử lại sau {DB_RETRY_SECONDS} giây: {str(e).splitlines()[0]}")
+            time.sleep(DB_RETRY_SECONDS)
+    TranslationManager.dispatch_queue()
+
 
 app = FastAPI(
     title="AI Book Translator API",
     description="Backend FastAPI dịch thuật sách PDF/EPUB tiếng Anh, Pháp, Tây Ban Nha, Đức, Ý, Nga, Hà Lan, Nhật, Trung sang tiếng Việt sử dụng AI (Gemini qua OpenRouter) với ngữ cảnh cuộn chiếu.",
     version="1.0.0"
 )
+
+DB_UNAVAILABLE = "Chưa kết nối được cơ sở dữ liệu. Hãy kiểm tra mạng; app sẽ tự thử lại."
+
+
+# Khai báo trước CORSMiddleware để phản hồi lỗi vẫn có header CORS cho frontend đọc được
+@app.middleware("http")
+async def require_database(request: Request, call_next):
+    needs_db = request.url.path.startswith("/api/") and not request.url.path.startswith("/api/tts/")
+    if needs_db and not db_ready.is_set() and request.method != "OPTIONS":
+        return JSONResponse(status_code=503, content={"detail": DB_UNAVAILABLE})
+    return await call_next(request)
+
+
+@app.exception_handler(OperationalError)
+async def database_error(request: Request, exc: OperationalError):
+    logger.error(f"Mất kết nối cơ sở dữ liệu: {str(exc).splitlines()[0]}")
+    return JSONResponse(status_code=503, content={"detail": DB_UNAVAILABLE})
+
 
 # Cấu hình CORS
 app.add_middleware(
@@ -88,11 +110,9 @@ def stop_tts_worker():
 
 
 @app.on_event("startup")
-def resume_translation_queue():
-    """Khi server khởi động: cho các cuốn đang chờ trong hàng đợi chạy (trong giới hạn số cuốn cùng lúc)."""
-    import threading
-    from app.services.translation_manager import TranslationManager
-    threading.Thread(target=TranslationManager.dispatch_queue, daemon=True, name="queue-dispatch").start()
+def start_database_connection():
+    """Kết nối cơ sở dữ liệu ở luồng nền để server lên ngay cả khi mạng chưa thông."""
+    threading.Thread(target=connect_database_and_resume_queue, daemon=True, name="db-init").start()
 
 @app.get("/")
 def read_root():
