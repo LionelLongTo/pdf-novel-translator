@@ -16,7 +16,7 @@ from app.services.translator_service import TranslatorService, NonRetryableTrans
 from app.services.html_generator_service import HTMLGeneratorService
 from app.services.epub_generator_service import EpubGeneratorService
 from app.database import SessionLocal
-from app.services import book_info, music_service, runtime_settings
+from app.services import ask_service, book_info, cast_service, music_service, runtime_settings
 from app.services.languages import detect_language
 
 logger = logging.getLogger(__name__)
@@ -299,7 +299,8 @@ class TranslationManager:
         if image_dir.exists():
             shutil.rmtree(image_dir, ignore_errors=True)
         book_info.forget(job_id)
-        music_service.forget(job_id)
+        for service in (music_service, ask_service, cast_service):
+            service.forget(job_id)
         logger.info(f"Đã xóa Job {job_id} ({filename}).")
 
     @staticmethod

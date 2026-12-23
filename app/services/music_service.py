@@ -17,16 +17,12 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import TranslationJob
+from app.services.agents import AGENTS, ask_json, other
 from app.services.book_info import book_author, book_title
 from app.services.reading_service import ReadingService
-from app.services.translator_service import TranslatorService
 
 logger = logging.getLogger(__name__)
 
-AGENTS = {
-    "haiku": {"label": "Claude Haiku", "model": "claude-haiku-5-5"},
-    "hydrogen": {"label": "Gemini Hydrogen", "model": "gemini-4-hydrogen-low"},
-}
 TRACKS = 8
 AGENT_TIMEOUT = 240  # giây
 EXCERPT_CHARS = 1500
@@ -118,8 +114,7 @@ def _run(job_id: str, book: Dict[str, str], agent: str, wish: str) -> None:
             path.write_text(json.dumps(music, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:
         logger.warning(f"Agent {agent} không chọn được nhạc cho Job {job_id}: {e}")
-        other = next(a["label"] for name, a in AGENTS.items() if name != agent)
-        error = f"{AGENTS[agent]['label']} chưa chọn được nhạc. Thử lại, hoặc đổi sang {other}. ({str(e)[:160]})"
+        error = f"{AGENTS[agent]['label']} chưa chọn được nhạc. Thử lại, hoặc đổi sang {AGENTS[other(agent)]['label']}. ({str(e)[:160]})"
     with _lock:
         _picking.pop(job_id, None)
         if error:
@@ -138,7 +133,7 @@ def _pick(book: Dict[str, str], agent: str, wish: str, used: set) -> Dict[str, A
         prompts.insert(0, prompts[0] + f"\n\nExcerpt from the page being read:\n<excerpt>\n{book['excerpt']}\n</excerpt>")
     for i, prompt in enumerate(prompts):
         try:
-            answer = _ask(agent, prompt)
+            answer = ask_json(agent, SYSTEM_PROMPT, prompt, web_search=True, timeout=AGENT_TIMEOUT)
             tracks = _playable(answer.get("tracks") or [], used)
             if not tracks:
                 raise RuntimeError("Không có video nào phát được.")
@@ -150,16 +145,6 @@ def _pick(book: Dict[str, str], agent: str, wish: str, used: set) -> Dict[str, A
             if i == len(prompts) - 1:
                 raise
             logger.info(f"Chọn nhạc lần đầu chưa được ({e}), hỏi lại chỉ với tên sách.")
-
-
-def _ask(agent: str, prompt: str) -> Dict[str, Any]:
-    translator = TranslatorService()
-    call = translator._call_claude_cli if agent == "haiku" else translator._call_antigravity_cli
-    text = call(SYSTEM_PROMPT, prompt, model=AGENTS[agent]["model"], web_search=True, timeout=AGENT_TIMEOUT)
-    answer = translator._clean_and_parse_json(text)
-    if not isinstance(answer, dict):
-        raise RuntimeError("Agent trả lời sai định dạng.")
-    return answer
 
 
 def _video_id(url: str) -> Optional[str]:
